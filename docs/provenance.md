@@ -4,23 +4,21 @@
 
 ## 题库
 
-题库是同一套 27 份 JSON，但题来自两个来源，许可不同，不要混为一谈：
+内置题库是同一套 27 份 JSON，全部为**本项目自有内容**，不包含第三方题库数据：
 
 | 项 | 范围 | 来源 | 许可 | 录入日期 |
 | --- | --- | --- | --- | --- |
-| id 以 `pohw-` 开头的 9515 题 | 小学 1–6 年级，追加在原有题之后 | [PoHW](https://github.com/jagerzhang/PoHW) 随 APK 发布的题库，源版本 `pohw-2026.11.10-bank-v9` | **不随 MIT / Apache / CC BY-SA 授权**，权利归各自权利人 | 2026-11-20 |
-| 其余 216 题（每科每年 8 题） | 1–9 年级，7–9 年级只有这部分 | 本项目原创撰写 | CC BY-SA 4.0 | 2026-11-10 |
+| 129,796 题 | 小学 1–6 年级、初中 7–9 年级，语文 / 数学 / 英语 | 本项目自行组织与生成，源文件 `K12全部题库_20261204.json` | CC BY-SA 4.0（见 [LICENSE-CONTENT](../LICENSE-CONTENT)） | 2026-12-06 |
 
-- 导入题部分整理自互联网公开渠道，仅供个人非商业家庭学习；如涉及版权或其他权益问题，
-  请提 issue，核实后会删除或替换。[LICENSE-CONTENT](../LICENSE-CONTENT) 保留了同一声明。
-- 转换脚本 `tools/import_pohw.py` 把 PoHW 的 `quiz.db` 转成本项目的 K12 结构
-  （详见下节），按题干去重、可重复运行；`tools/gen_quiz.py` 重跑时会保留 `pohw-` 题，
-  不会把它们打回 8 道。
-- 导入题带教材年级语义，PoHW 英语为三年级起点；本项目原有 1/2/6 年级英语题仍在，
-  所以设置页仍可选英语，不做年级禁用。
-- 口算题由 `Core.arithmetic()` 运行时生成，不占题库。
+- 生成流程：`tools/build_bank.py` 读源文件，按学科 + 题干去重（忽略空白与标点），
+  清理「四个选项都带 A / B / C / D 标签」的整组前缀，按 9 字段 Schema 输出 27 份分片，
+  并重写 `counts.json`；
+- 源文件 130,591 题，去重后 129,796 题（同题干保留最早出现的一道）；
+- `topic_id` 直接使用源文件的知识点编号（如 `primary-g3-s1-math-K018`），
+  格式符合 K12 规范；
+- 口算题由 `Core.arithmetic()` 运行时生成，不占题库；
 - 全部 27 份 JSON 的完整性由 `tools/check_quizbank.py` 校验
-  （题量、K12 九字段、answer 字母、difficulty、bloom、topic_id 格式）。
+  （题量、K12 九字段、answer 字母、difficulty、bloom、topic_id 格式、跨片重复）。
 
 ### 题库格式（K12 题库工厂）
 
@@ -32,11 +30,8 @@
   [docs/bank-format.md](bank-format.md)。
 - **未采用的**：上游的知识点地图 `knowledge-map/`（63 册 / 1225 个知识点）、
   出题管道 `src/`、macOS 桌面台。本仓库不含其任何数据文件或代码。
-- **内置题库的 topic_id 是本地编号**：实测 PoHW 的 2788 个细粒度知识点与上游 1225 个
-  课标知识点的名称匹配率仅 6.4%，强行匹配会张冠李戴，因此内置题的 `topic_id` 按本地
-  编号生成（格式与规范一致，但不能反查上游官方知识点地图）。`difficulty` 对 PoHW 题
-  用其原始 `difficulty_level`，`bloom` 为推断值。详见 [docs/bank-format.md](bank-format.md)
-  第六节。
+- **只对齐格式**：本题库的题目内容、知识点编号与统计均由本项目自己的源文件产生，
+  不来自上游，也不受上游内容许可约束。
 
 ## 字体
 
@@ -84,7 +79,7 @@ Noto Sans CJK（SIL OFL 1.1）或 DejaVu 子集（Bitstream Vera 许可），届
 
 | 项目 | 许可 | 借鉴了什么 |
 | --- | --- | --- |
-| [PoHW](https://github.com/jagerzhang/PoHW) | 代码 MIT；题库内容不随 MIT 授权 | 策略层与 Android 层分离、悬浮窗焦点恢复、诚实的边界声明；自 2026-11-20 起还引入其随 APK 发布的题库数据（见上表） |
+| [PoHW](https://github.com/jagerzhang/PoHW) | MIT | 策略层与 Android 层分离、悬浮窗焦点恢复、诚实的边界声明；**未使用其题库数据** |
 | [txhlock](https://github.com/txhtxh11/txhlock) | 无 LICENSE | 仅读思路（悬浮层优先、无障碍真实绑定检测），**不可复用实现** |
 | [kidslock](https://github.com/Siumingkm/kidslock) | 无 LICENSE | 仅读产品闭环，**不可复用实现** |
 | [GrowQuizLauncher](https://github.com/1zzzzzlll/GrowQuizLauncher) | GPL-3.0 | 仅读思路，**不可复用实现**（GPL 传染） |

@@ -345,7 +345,63 @@ public final class Prefs {
     public long watchMs() { return sp.getLong("watchMs", 0L); }
     /** 休息截止时刻（墙上时钟），0 = 不在休息。 */
     public long restUntil() { return sp.getLong("restUntil", 0L); }
-    public long restLeftMs() { return Math.max(0L, restUntil() - System.currentTimeMillis()); }
+    /** 本轮休息开始时刻与总时长，用于时钟回拨时兜底。 */
+    public long restStartedAt() { return sp.getLong("restStartedAt", 0L); }
+    public long restDurationMs() { return sp.getLong("restDurationMs", 0L); }
+
+    /**
+     * 休息剩余。以墙上时钟为准：关机/待机期间时间照走，开机后自然扣掉。
+     *
+     * <p>关机后电视没有 RTC 电池时，系统时间可能先回到过去、再被网络校正。
+     * 这时不能把 restUntil 当成「还有很久」——否则会一直停在休息页；
+     * 检测到 now 早于休息开始时刻，直接按「已结束」处理。
+     */
+    public long restLeftMs() {
+        return RestClock.left(System.currentTimeMillis(), restUntil(), restStartedAt(), restDurationMs());
+    }
+
+    public boolean restActive() { return restUntil() > 0L && restLeftMs() > 0L; }
+
+    /** 进入休息时落盘：绝对截止时刻 + 本轮时长，供跨进程/跨重启恢复。 */
+    public void markRestStart(long until, int minutes) {
+        long now = System.currentTimeMillis();
+        sp.edit()
+                .putLong("restUntil", Math.max(0L, until))
+                .putLong("restStartedAt", now)
+                .putLong("restDurationMs", Math.max(0L, minutes) * 60_000L)
+                .putLong("restMarkAt", 0L)
+                .putLong("restMarkLeft", 0L)
+                .apply();
+    }
+
+    /**
+     * 熄屏/待机前记下「还剩多少」。亮屏或服务重建时用这段墙上时间差重算，
+     * 即使进程在待机期间被杀，也不影响休息计时。
+     */
+    public void markRestOff() {
+        if (phase() != REST) return;
+        long left = restLeftMs();
+        if (left <= 0L) return;
+        sp.edit()
+                .putLong("restMarkAt", System.currentTimeMillis())
+                .putLong("restMarkLeft", left)
+                .apply();
+    }
+
+    /**
+     * 亮屏/服务启动时结算熄屏时段。时钟回拨（elapsed < 0）时保留原剩余，
+     * 不把休息时间反向延长；正常情况按实际经过时间扣减。
+     */
+    public void applyRestOffMark() {
+        if (phase() != REST) return;
+        long mark = sp.getLong("restMarkAt", 0L);
+        long left = sp.getLong("restMarkLeft", 0L);
+        if (mark <= 0L || left <= 0L) return;
+        long now = System.currentTimeMillis();
+        long until = RestClock.settle(now, mark, left);
+        sp.edit().putLong("restUntil", until).putLong("restMarkAt", 0L).apply();
+    }
+
     public String ruleDayKey() { return sp.getString("ruleDayKey", ""); }
 
     /**
@@ -353,7 +409,14 @@ public final class Prefs {
      * <p>只清这两个。连对/冷却/余额是孩子的「学习成果」，停止再启动要能接着用。
      */
     public void resetWatchAndRest() {
-        sp.edit().putLong("watchMs", 0L).putLong("restUntil", 0L).commit();
+        sp.edit()
+                .putLong("watchMs", 0L)
+                .putLong("restUntil", 0L)
+                .putLong("restStartedAt", 0L)
+                .putLong("restDurationMs", 0L)
+                .putLong("restMarkAt", 0L)
+                .putLong("restMarkLeft", 0L)
+                .commit();
     }
 
     /**
@@ -362,7 +425,7 @@ public final class Prefs {
      */
     public void saveRuleState(int streak, int wrongToday, int unlockToday, long cooldownUntil,
                               long balanceMs, long watchMs, long restUntil, String dayKey) {
-        sp.edit()
+        android.content.SharedPreferences.Editor ed = sp.edit()
                 .putInt("streak", Math.max(0, streak))
                 .putInt("wrongToday", Math.max(0, wrongToday))
                 .putInt("unlockToday", Math.max(0, unlockToday))
@@ -370,8 +433,15 @@ public final class Prefs {
                 .putLong("balanceMs", Math.max(0L, balanceMs))
                 .putLong("watchMs", Math.max(0L, watchMs))
                 .putLong("restUntil", Math.max(0L, restUntil))
-                .putString("ruleDayKey", dayKey == null ? "" : dayKey)
-                .commit();
+                .putString("ruleDayKey", dayKey == null ? "" : dayKey);
+        if (restUntil <= 0L) {
+            // 休息结束/取消：把跨进程恢复用的时钟字段一起收掉，避免下次误判
+            ed.putLong("restStartedAt", 0L)
+                    .putLong("restDurationMs", 0L)
+                    .putLong("restMarkAt", 0L)
+                    .putLong("restMarkLeft", 0L);
+        }
+        ed.commit();
     }
 
     /** 心跳允许丢：余额/累计观看每秒写一次就够，用 apply 不阻塞主线程。 */

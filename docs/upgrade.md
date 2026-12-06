@@ -15,7 +15,10 @@
 ```
 https://7789.cn/y/quizgate-tv/
 ├── version.json              ← 客户端靠它判断有没有新版
-└── quizgate-1.3.0.apk
+├── quizgate-1.3.0.apk
+└── banks/                    ← 官方题库（可选，与升级共用同一目录）
+    ├── manifest.json
+    └── k12-all-20261204.zip
 ```
 
 > **这个目录不支持列目录**（`GET 目录` 返回 404），客户端没法「看看文件夹里有什么」，
@@ -46,7 +49,8 @@ TLS 校验失败（`SSLPeerUnverifiedException: Hostname 7789.cn not verified`�
 证书补齐后，**1.3.0 已把 `BuildCfg.UPGRADE_FALLBACK` 与 `build.sh` /
 `tools/publish.sh` 的 fallback 一起删掉**，恢复「只连一个地址」：主地址连不上就静默放弃，
 不会再请求第二个地址，日志里只有一行 `update_check_fail <base> -> <原因>`。
-CI 仍断言 `\.openConnection()` 恰好 2 处。
+CI 现在断言 `\.openConnection()` 恰好 4 处：`Updater.java` 2 处（version.json + APK）、
+`BankDownloader.java` 2 处（官方题库清单 + 题库包），且都只连这个升级源。
 
 ### 1.2 旧升级目录已下线，≤1.2.8 怎么升级
 
@@ -300,11 +304,13 @@ MediaStore 查 `Download/quizgate-<版本>.apk` 在不在 —— **以磁盘为�
 
 ```bash
 grep -rn "openConnection" app/src/main/java/
-# 只应该出现 2 处，且都在 Updater.java
+# 只应该出现 4 处：Updater.java 2 处 + BankDownloader.java 2 处
 ```
 
-- 只有两个请求：`GET {base}version.json`、`GET {base}quizgate-x.y.z.apk`
+- APK 升级两个请求：`GET {base}version.json`、`GET {base}quizgate-x.y.z.apk`
   （1.3.0 起 `base` 只有主地址一个，失败即放弃、不再换地址，见 1.1）
+- 官方题库两个请求：`GET {base}banks/manifest.json`、`GET {base}banks/<包名>.zip`
+  （只在家长主动打开「官方题库」并按下下载时发生；清单缓存 10 分钟）
 - 裸 GET：无 query、无 body、无 cookie、无自定义 header（除固定的 `User-Agent: QuizGate`）
 - **不传设备信息**：默认 UA 是 `Dalvik/2.1.0 (Linux; U; Android 11; ...)`，
   会把系统版本和机型报出去，所以强制改成 `QuizGate`

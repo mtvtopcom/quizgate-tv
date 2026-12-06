@@ -1,6 +1,15 @@
 package app.quizgate.tv;
 
-/** 规则内核单测：纯 Java，不依赖 Android。运行：tools/test_gate_rules.sh */
+/**
+ * 规则内核单测：纯 Java，不依赖 Android。
+ *
+ * <p>运行（先 ./build.sh release 拿到 build/classes）：
+ * <pre>
+ * javac --release 11 -cp "$ANDROID_HOME/platforms/android-35/android.jar:build/classes" \
+ *       -d build/grtest tools/GateRulesTest.java
+ * java -cp "build/classes:build/grtest" app.quizgate.tv.GateRulesTest
+ * </pre>
+ */
 public final class GateRulesTest {
     private static int passed = 0, failed = 0;
 
@@ -12,6 +21,28 @@ public final class GateRulesTest {
     private static void yes(String name, boolean v) { eq(name, 1L, v ? 1L : 0L); }
 
     public static void main(String[] args) {
+        // 休息时钟：关机/待机按墙上时间走；时钟回拨不把剩余越算越长
+        eq("rest left normal", 60000L, RestClock.left(1000L, 61000L, 0L, 60000L));
+        eq("rest left done", 0L, RestClock.left(61000L, 61000L, 1000L, 60000L));
+        eq("rest left clock back", 0L, RestClock.left(500L, 61000L, 1000L, 60000L));
+        eq("rest left fallback", 30000L, RestClock.left(31000L, 0L, 1000L, 60000L));
+        eq("rest settle partial", 70000L, RestClock.settle(40000L, 10000L, 60000L));
+        eq("rest settle done", 70000L, RestClock.settle(70000L, 10000L, 60000L));
+        eq("rest settle clock back", 65000L, RestClock.settle(5000L, 10000L, 60000L));
+
+        // 判对：选项文本相同也算对（题库里 675 道题的两个选项只差大小写）
+        QuizBank.Q twin = new QuizBank.Q();
+        twin.options = new String[]{"ri", "r", "l", "r"};
+        twin.answer = 1;
+        yes("correct same index", QuizBank.isCorrect(twin, 1));
+        yes("correct twin option", QuizBank.isCorrect(twin, 3));
+        yes("wrong option", !QuizBank.isCorrect(twin, 0));
+        QuizBank.Q spaced = new QuizBank.Q();
+        spaced.options = new String[]{"A ", "a", "c", "d"};
+        spaced.answer = 0;
+        yes("correct ignore case and spaces", QuizBank.isCorrect(spaced, 1));
+        yes("correct null safe", !QuizBank.isCorrect(null, 0));
+
         eq("delay payout", GateRules.PAYOUT_IMMEDIATE, GateRules.payout(GateRules.MODE_DELAY));
         eq("bank payout", GateRules.PAYOUT_BANK, GateRules.payout(GateRules.MODE_BANK));
         eq("delay threshold", GateRules.TH_SINGLE, GateRules.threshold(GateRules.MODE_DELAY));

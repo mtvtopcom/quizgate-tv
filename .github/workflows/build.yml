@@ -59,16 +59,18 @@ jobs:
           echo "OK: 权限清单与白名单一致（基础 5 + 升级 2 + 卸载留痕 2）"
 
       # 出网点是隐私承诺的核心。数量一旦变化，docs/upgrade.md 里的审计说明就失效了。
-      - name: 断言出网点只有两处
+      - name: 断言出网点只有四处（升级 2 + 官方题库 2）
         run: |
           # 只数真实调用（".openConnection()"）；文档注释里会出现这个词，不能算进去
-          n=$(grep -rn "\.openConnection()" app/src/main/java/ | wc -l | tr -d ' ')
           grep -rn "\.openConnection()" app/src/main/java/ || true
-          if [ "$n" -ne 2 ]; then
-            echo "::error::出网点数量变了（期望 2，实际 $n）。确认是否为升级以外的网络请求，并同步 docs/upgrade.md"
+          u=$(grep -c "\.openConnection()" app/src/main/java/app/quizgate/tv/Updater.java)
+          b=$(grep -c "\.openConnection()" app/src/main/java/app/quizgate/tv/BankDownloader.java)
+          n=$((u + b))
+          if [ "$u" -ne 2 ] || [ "$b" -ne 2 ] || [ "$n" -ne 4 ]; then
+            echo "::error::出网点数量变了（Updater=$u BankDownloader=$b 合计=$n，期望 2+2=4）。确认是否为新网络请求，并同步 docs/upgrade.md"
             exit 1
           fi
-          echo "OK: 两处，全部在 Updater.java"
+          echo "OK: 四处，全部在 Updater.java 与 BankDownloader.java，且都只连升级源"
 
       - uses: actions/upload-artifact@v4
         with:

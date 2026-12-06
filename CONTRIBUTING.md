@@ -45,19 +45,20 @@ export ANDROID_HOME=/path/to/android-sdk   # build-tools 35 + platform 35
 
 ## 提交题库
 
-题库在 `app/src/main/assets/quiz/grade_<1..9>.json`，由 `tools/gen_quiz.py` 生成。
-**不要直接改 JSON**，改脚本里的 `DATA` 后重跑：
+题库在 `app/src/main/assets/quiz/<subject>_grade_<1..9>.json`，由
+`tools/build_bank.py` 从源文件生成。**不要直接改 JSON**，改源文件后重跑：
 
 ```bash
-python3 tools/gen_quiz.py
+python3 tools/build_bank.py --src K12全部题库_20261204.json
+python3 tools/check_quizbank.py
 ```
 
 要求：
 
-- 原创，不摘抄教材/教辅
-- 四个选项互不相同，`answerIndex` 正确
-- 题干低年级 ≤40 字、高年级 ≤60 字
-- 有 `explanation`
+- 自有内容，不摘抄教材/教辅或第三方题库
+- 四个选项互不相同，`answer` 字母正确
+- 同一年级同一学科内题干不重复
+- 有 `explanation` 与合法的 `topic_id`
 
 ## 响应预期
 

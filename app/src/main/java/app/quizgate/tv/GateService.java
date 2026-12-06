@@ -146,6 +146,8 @@ public class GateService extends Service implements MaskView.Host {
         App.gateAlive = true;
         prefs = new Prefs(this);
         prefs.sweepStartHint();
+        // 待机/关机期间进程可能被杀：先把熄屏时段结算掉，再决定要不要挂休息遮罩。
+        prefs.applyRestOffMark();
 
         // 必须无条件先 startForeground：前台服务 5 秒内没 startForeground 会被系统判
         // ForegroundServiceDidNotStartInTimeException，而熔断路径同样要进 onCreate，
@@ -162,6 +164,9 @@ public class GateService extends Service implements MaskView.Host {
         }
 
         bank = new QuizBank(this);
+        // 13 万题全量内置：单年级分片 2–3.7MB，先在后台把当前年级三科解析好，
+        // 第一次弹题就不至于在主线程读几 MB JSON。
+        bank.warm(prefs.subjectKeys(), prefs.grade());
         wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
 
@@ -330,6 +335,26 @@ public class GateService extends Service implements MaskView.Host {
             prefs.setParentUnlocked(false);
             App.parentUnlocked = false;
             App.uiUnlocked = false;
+            // 待机/关机后重新打开：先把熄屏时段结算掉。休息还没结束就绝不能被
+            // 「启动软件」的答题积累分支改写成 RUNNING/LOCKED —— 那等于按一下就跳过休息。
+            prefs.applyRestOffMark();
+            if (prefs.restActive() && prefs.phase() != Prefs.REST) {
+                remaining = prefs.remainingMs();
+                prefs.saveSnapshot(Prefs.REST, remaining);
+            }
+            if (prefs.phase() == Prefs.REST && prefs.restLeftMs() > 0) {
+                remaining = prefs.remainingMs();
+                lastTick = SystemClock.uptimeMillis();
+                running = true;
+                scheduleHintDismiss();
+                reconcile();
+                scheduleMiniAutoHide();
+                h.removeCallbacks(ticker);
+                h.post(ticker);
+                updateNotification();
+                notify("正在休息，结束后自动恢复");
+                return START_STICKY;
+            }
             int p = prefs.phase();
             boolean bank = prefs.quizOn() && prefs.mode() == GateRules.MODE_BANK;
             if (bank) {
@@ -538,6 +563,7 @@ public class GateService extends Service implements MaskView.Host {
         long bal = prefs.mode() == GateRules.MODE_BANK ? remaining : prefs.balanceMs();
         prefs.saveRuleState(prefs.streak(), prefs.wrongToday(), prefs.unlockToday(),
                 prefs.cooldownUntil(), bal, 0L, until, prefs.ruleDayKey());
+        prefs.markRestStart(until, prefs.restMin());
         // 累计观看清零，否则休息结束的下一帧又会立刻触发休息
         watchMs = 0L;
         prefs.saveSnapshot(Prefs.REST, remaining);
@@ -1106,6 +1132,9 @@ public class GateService extends Service implements MaskView.Host {
                     offU = u;
                     offE = e;
                     Log.i(TAG, "screen_off u=" + u + " e=" + e);
+                    // 记下「熄屏这一刻还剩多少休息」：待机期间进程可能被杀，
+                    // 亮屏/服务重建时按墙上时间差结算，休息不会因为黑屏而暂停。
+                    prefs.markRestOff();
                     // 屏幕黑了就别再挂着遮罩：避免任何窗口层面的副作用把屏幕点回来
                     if (mask != null || block != null) {
                         removeMask();
@@ -1121,6 +1150,7 @@ public class GateService extends Service implements MaskView.Host {
                     } else {
                         Log.i(TAG, "screen_on du=n/a");
                     }
+                    prefs.applyRestOffMark();
                 }
                 lastTick = u;   // 熄屏与亮屏都重置基准，避免补算
                 if (Intent.ACTION_SCREEN_ON.equals(a)) reconcile();

@@ -145,24 +145,22 @@ JSON，避免大表格把电视拖死。
 
 ---
 
-## 六、内置题库的 topic_id 是本地编号（重要）
+## 六、内置题库的组织方式
 
-内置的 9731 道题（原创 216 + 自 PoHW 导入 9515）也采用上述 Schema，但
-**`topic_id` 是本地编号，不能反查上游的官方知识点地图**。原因：
+内置 **129,796 题**（小学 1–6 年级、初中 7–9 年级，语文 / 数学 / 英语），
+按学科 × 年级分成 27 份 JSON，全部为本项目自有内容：
 
-- 上游知识点是 1225 个课标知识点，PoHW 是 2788 个细粒度知识点，两者粒度差异很大；
-- 实测按名称精确/包含匹配，题目级命中率仅 **6.4%**（样例：PoHW「100以内加减法综合
-  运算技能」对不上上游任何一条「秒的认识」「两位数加两位数口算」），强行匹配会张冠李戴。
+| 项 | 说明 |
+| --- | --- |
+| 去重 | 同一学科下题干（忽略空白与标点）相同，只保留最早出现的一道 |
+| 选项清理 | 四个选项都带各自的 A / B / C / D 标签时整体去掉；只有一个带（英语选项本身以 "A " 开头）时不动 |
+| `topic_id` | 直接使用源文件的知识点编号，格式符合 K12 规范（如 `primary-g3-s1-math-K018`） |
+| `difficulty` | 容易 / 中等 / 较难 / 难 → 1 / 2 / 3 / 4 |
+| `bloom` | 直接使用源文件的认知层级（记忆 / 理解 / 应用 / 分析 / 评价 / 创造） |
 
-所以我们诚实处理，而不是假装对齐：
-
-| 题库 | topic_id 来源 | difficulty | bloom |
-| --- | --- | --- | --- |
-| 自 PoHW 导入 9515 题 | 按该库的 `knowledge_point` + 册次排序编号 | 用 PoHW 原始 `difficulty_level`（1–3，真实值） | **推断**：数学纯算式→应用，其余按难度映射 |
-| 原创 216 题 | 每份文件 1 个 topic，编号从 `K900` 起（与导入题隔开） | 按题型与年级粗分 | **推断**：按题型判断 |
-
-`difficulty` 与 `bloom` 的具体推断规则见 `tools/k12_schema.py` 的 `infer_bloom()`
-与 `tools/original_topics.py` 的注释。它们是工程近似值，**不是课标原始标注**。
+生成流程：`python3 tools/build_bank.py --src <源文件>`，同时重写 `counts.json`。
+内置题目的 `topic_id` 可以反查源文件的知识点编号，但**不承诺**与任何第三方
+知识点地图一一对应。
 
 自定义题库若直接使用上游工具生成的 `topic_id`，则天然可反查，不受此限制。
 
@@ -188,9 +186,9 @@ JSON，避免大表格把电视拖死。
 | 用途 | 路径 |
 | --- | --- |
 | 格式定义与校验 | `tools/k12_schema.py` |
-| 内置题库迁移 | `tools/migrate_builtin_k12.py --db <PoHW quiz.db>` |
-| 原创题生成 | `tools/gen_quiz.py`（主题元数据在 `tools/original_topics.py`） |
-| PoHW 导入 | `tools/import_pohw.py --db <PoHW quiz.db>` |
+| 内置题库生成 | `tools/build_bank.py --src <源文件>` |
+| 官方下载包 | `tools/build_bank_pack.py`（产物在 `dist/banks/`） |
+| 题量索引 | `tools/gen_bank_counts.py` |
 | 门禁校验 | `tools/check_quizbank.py`（CI 也跑） |
 | 手机上传页解析 | `app/src/main/assets/bank/upload.html` |
 

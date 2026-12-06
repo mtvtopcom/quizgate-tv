@@ -67,7 +67,7 @@ Android 10+ 后台启动限制且会先闪一下桌面。
 
 **为什么 6 位不是 4 位**：10^6 空间，配合失败锁定（5 次 / 30 秒）足以挡住肩窥试错。
 **为什么不做一次性令牌**：本项目不导出任何组件，关闭动作只能由同进程内经口令的界面发起，
-攻击面不存在（PoHW 的令牌是为跨进程场景设计的）。
+攻击面不存在（只有跨进程导出组件才需要一次性令牌）。
 
 ## ADR-6 题库格式
 
@@ -199,7 +199,8 @@ Android 10+ 后台启动限制且会先闪一下桌面。
 用户会陷进循环。所以用 `getPackageArchiveInfo` 读包里的真实 `versionCode`，与 json 不一致直接拒装。
 
 **`INTERNET` 权限的代价**：README 第 4 条「没有 INTERNET 权限」不再成立，已改写。
-可审计的替代承诺：全项目只有 `Updater.java` 两处 `openConnection`，裸 GET、无参数、无 cookie，
+可审计的替代承诺：全项目只有 4 处 `openConnection`——`Updater.java` 2 处（version.json + APK）、
+`BankDownloader.java` 2 处（官方题库清单 + 题库包），全部只连升级源；裸 GET、无参数、无 cookie，
 UA 固定为 `QuizGate`（默认 UA 会带 `Dalvik/x.x (Linux; U; Android 11; ...)`，把系统版本和机型报出去）。
 `build.sh` 支持不配升级源构建，此时一次请求都不发。
 

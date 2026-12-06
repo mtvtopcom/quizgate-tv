@@ -41,7 +41,17 @@ public final class QuizBank {
     private final Context ctx;
     private final BankStore bankStore;
     private final Prefs prefs;
-    private final Map<String, List<Q>> cache = new HashMap<>();
+    /**
+     * 单年级分片最大 3.7MB（13 万题全量内置），27 片全缓存会吃掉上百 MB 堆。
+     * 只保留最近用到的 4 片：三科当前年级 + 一档回退足够，切换时再按需解析。
+     */
+    private static final int CACHE_MAX = 4;
+    private final Map<String, List<Q>> cache =
+            new java.util.LinkedHashMap<String, List<Q>>(8, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(Map.Entry<String, List<Q>> eldest) {
+                    return size() > CACHE_MAX;
+                }
+            };
     private final Map<String, String> lastStem = new HashMap<>();
     private boolean pendingFallback = false;
     private String lastPickedSubject = "";
@@ -50,6 +60,28 @@ public final class QuizBank {
         this.ctx = ctx.getApplicationContext();
         this.bankStore = new BankStore(this.ctx);
         this.prefs = new Prefs(this.ctx);
+    }
+
+    /**
+     * 判对：下标相同，或所选选项与正确选项文本相同（去空白、忽略大小写）。
+     *
+     * <p>题库里约 0.5% 的题两个选项只差大小写（如 ri / r 与 r），孩子选了「看起来一样」
+     * 的那个会被判错。判对时按文本比较，这类题选任一个都算对，不必删题。
+     */
+    public static boolean isCorrect(Q q, int picked) {
+        if (q == null) return false;
+        String[] o = q.options;
+        if (o == null) return false;
+        if (picked < 0 || picked >= o.length || q.answer < 0 || q.answer >= o.length) return false;
+        if (picked == q.answer) return true;
+        return sameOption(o[picked], o[q.answer]);
+    }
+
+    private static boolean sameOption(String a, String b) {
+        if (a == null || b == null) return false;
+        a = a.replaceAll("\\s+", "").toLowerCase(java.util.Locale.ROOT);
+        b = b.replaceAll("\\s+", "").toLowerCase(java.util.Locale.ROOT);
+        return !a.isEmpty() && a.equals(b);
     }
 
     /** 打乱选项，返回打乱后正确答案的下标。 */
@@ -213,10 +245,13 @@ public final class QuizBank {
 
     private List<Q> load(String subjectKey, int grade) {
         String key = subjectKey + grade;
-        List<Q> cached = cache.get(key);
-        if (cached != null) return cached;
+        synchronized (cache) {
+            List<Q> cached = cache.get(key);
+            if (cached != null) return cached;
+        }
         List<Q> list = new ArrayList<>();
         String path = "quiz/" + subjectKey + "_grade_" + grade + ".json";
+        long t0 = android.os.SystemClock.uptimeMillis();
         try {
             AssetManager am = ctx.getAssets();
             InputStream in = am.open(path);
@@ -246,8 +281,30 @@ public final class QuizBank {
         } catch (Exception e) {
             Log.w(TAG, "quiz asset missing/broken: " + path + " (" + e.getClass().getSimpleName() + ")");
         }
-        cache.put(key, list);
+        synchronized (cache) {
+            cache.put(key, list);
+        }
+        Log.i(TAG, "quiz_load " + path + " items=" + list.size()
+                + " ms=" + (android.os.SystemClock.uptimeMillis() - t0));
         return list;
+    }
+
+    /**
+     * 后台预热当前年级的三科分片。第一次出题时就不用在主线程解析 3MB JSON；
+     * 失败无所谓，{@link #load} 仍会同步兜底。
+     */
+    public void warm(String[] subjectKeys, int grade) {
+        if (subjectKeys == null || subjectKeys.length == 0) return;
+        final int g = Math.max(1, Math.min(9, grade));
+        final String[] keys = subjectKeys.clone();
+        new Thread(() -> {
+            for (String k : keys) {
+                try {
+                    load(k, g);
+                } catch (Throwable ignore) {
+                }
+            }
+        }, "quiz-warm").start();
     }
 
     /**

@@ -29,7 +29,7 @@ import java.util.Set;
  * </pre>
  * 分片键与内置题库一致（chinese/math/english × 1-9），只加载当前用到的一片。
  *
- * <p>为什么不是一个 SQLite：当前规模（内置 9731 + 用户几千到几万）按年级科目
+ * <p>为什么不是一个 SQLite：当前规模（内置 13 万 + 用户几千到几万）按年级科目
  * 分片读一次只要几毫秒，内存 1-2MB；等真到 10 万题、要按单元/知识点筛选或全文
  * 搜索时再换，替换点只有 {@link #load} 一个方法。
  *
@@ -44,6 +44,11 @@ public final class BankStore {
     public static final int MAX_IMPORT = 30000;
     /** 单个题库的题目上限。 */
     public static final int MAX_BANK = 100000;
+    /**
+     * 官方题库包的上限。官方全量包本身就有 13 万题，不能套用家长上传的 10 万上限；
+     * 但仍然要有一个硬顶，防止配置写错把电视存储塞满。
+     */
+    public static final int MAX_OFFICIAL = 200000;
     /** 单次请求体上限。 */
     public static final int MAX_BODY = 40 * 1024 * 1024;
     /** K12 规范的认知层级取值，非法值一律回落到「理解」。 */
@@ -270,6 +275,114 @@ public final class BankStore {
         boolean ok = deleteRec(dir);
         invalidate(id);
         return ok;
+    }
+
+    /**
+     * 安装官方题库包：{@code tmpDir} 是已经解压好的目录，里面是
+     * {@code meta.json + q_<subject>_<grade>.json}，格式与用户题库完全一致。
+     *
+     * <p>官方包允许超过 10 万题（全量包 13 万），但不超过 {@link #MAX_OFFICIAL}。
+     * 逐个分片解析后立即丢弃，避免把 13 万题同时装进堆里。
+     */
+    public ImportResult installOfficial(File tmpDir, String id, String name) {
+        ImportResult r = new ImportResult();
+        if (!validId(id)) return fail(r, "题库 id 非法");
+        if (tmpDir == null || !tmpDir.isDirectory()) return fail(r, "下载包为空");
+        File[] files = tmpDir.listFiles((d, n) -> n.startsWith("q_") && n.endsWith(".json"));
+        if (files == null || files.length == 0) return fail(r, "下载包里没有题目分片");
+
+        int total = 0;
+        Map<String, int[]> counts = new HashMap<>();
+        for (File f : files) {
+            String fn = f.getName();
+            int a = 2;
+            int b = fn.lastIndexOf('_');
+            int c = fn.lastIndexOf('.');
+            if (a < 0 || b <= a || c <= b) continue;
+            String key = fn.substring(a, b);
+            if (subjectName(key).isEmpty()) continue;
+            int grade;
+            try {
+                grade = Integer.parseInt(fn.substring(b + 1, c));
+            } catch (Exception e) {
+                continue;
+            }
+            if (grade < 1 || grade > 9) continue;
+            try {
+                JSONArray arr = new JSONObject(readText(f)).optJSONArray("items");
+                if (arr == null) continue;
+                total += arr.length();
+                int[] row = counts.get(key);
+                if (row == null) {
+                    row = new int[10];
+                    counts.put(key, row);
+                }
+                row[grade] += arr.length();
+            } catch (Exception e) {
+                deleteRec(tmpDir);
+                return fail(r, "分片损坏：" + fn);
+            }
+        }
+        if (total <= 0) {
+            deleteRec(tmpDir);
+            return fail(r, "下载包里没有题目");
+        }
+        if (total > MAX_OFFICIAL) {
+            deleteRec(tmpDir);
+            return fail(r, "官方题库超过上限 " + MAX_OFFICIAL + " 题");
+        }
+
+        File dest = new File(root, id);
+        deleteRec(dest);
+        if (!tmpDir.renameTo(dest)) {
+            try {
+                copyDir(tmpDir, dest);
+            } catch (Exception e) {
+                deleteRec(dest);
+                deleteRec(tmpDir);
+                return fail(r, "安装失败：" + e.getClass().getSimpleName());
+            }
+            deleteRec(tmpDir);
+        }
+
+        try {
+            Meta m = new Meta();
+            m.id = id;
+            m.name = cleanName(name == null || name.trim().isEmpty() ? "官方题库" : name);
+            m.createdAt = System.currentTimeMillis();
+            m.count = total;
+            m.counts = counts;
+            writeMeta(dest, m);
+            invalidate(id);
+            r.ok = true;
+            r.bankId = id;
+            r.bankName = m.name;
+            r.accepted = total;
+            r.total = total;
+            r.message = "已安装「" + m.name + "」：" + total + " 题";
+            return r;
+        } catch (Exception e) {
+            deleteRec(dest);
+            return fail(r, "写入题库信息失败：" + e.getClass().getSimpleName());
+        }
+    }
+
+    private static void copyDir(File from, File to) throws Exception {
+        if (!to.mkdirs() && !to.isDirectory()) throw new Exception("mkdir");
+        File[] fs = from.listFiles();
+        if (fs == null) return;
+        byte[] buf = new byte[8192];
+        for (File f : fs) {
+            if (f.isDirectory()) {
+                copyDir(f, new File(to, f.getName()));
+                continue;
+            }
+            try (FileInputStream in = new FileInputStream(f);
+                 FileOutputStream out = new FileOutputStream(new File(to, f.getName()))) {
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+        }
     }
 
     // ---------------- 读取（运行时抽题用） ----------------
@@ -802,7 +915,9 @@ public final class BankStore {
     }
 
     private static boolean validId(String id) {
-        return id != null && id.matches("[a-z0-9]{6,32}");
+        // 用户题库 id 是 b+base36；官方题库用 k12-all-20261204 这种带连字符的 id。
+        // 禁止斜杠/点，避免变成路径。长度 6–40。
+        return id != null && id.matches("[a-z0-9][a-z0-9_-]{5,39}");
     }
 
     private static String newId() {

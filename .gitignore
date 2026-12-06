@@ -20,5 +20,8 @@ local.properties
 *.log
 *.tar
 
+# 题库源文件（130MB，生成物料；产物是 app/src/main/assets/quiz）
+K12全部题库_*.json
+
 # 旧发版暂存目录（apk 已被上面的规则忽略，这里只剩校验和）
 release/

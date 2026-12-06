@@ -338,7 +338,7 @@ public class MaskView extends FrameLayout {
     private void answer(int i) {
         if (answering || pinVisible || q == null || cooling()) return;
         answering = true;
-        boolean ok = (i == q.answer);
+        boolean ok = QuizBank.isCorrect(q, i);
         if (ok) {
             opts[i].setBackgroundColor(0xFF1F6F45);
             if (earn) {

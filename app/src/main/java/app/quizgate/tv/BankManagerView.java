@@ -47,6 +47,7 @@ public final class BankManagerView extends FrameLayout {
     private final LinearLayout listBox;
     private final ScrollView scroll;
     private final TextView addBtn;
+    private final TextView officialBtn;
     private final TextView backBtn;
     private final List<View> items = new ArrayList<>();
     private final List<BankStore.Meta> metas = new ArrayList<>();
@@ -67,6 +68,17 @@ public final class BankManagerView extends FrameLayout {
     private int actionSel = 0;
     private BankStore.Meta actionMeta;
     private boolean actionActive = false;
+
+    // 官方题库下载面板
+    private FrameLayout officialLayer;
+    private LinearLayout officialList;
+    private TextView officialStatus;
+    private final List<BankDownloader.Entry> officialBanks = new ArrayList<>();
+    private final List<View> officialRows = new ArrayList<>();
+    private final List<TextView> officialRowStatus = new ArrayList<>();
+    private int officialSel = 0;
+    private boolean officialDownloading = false;
+    private boolean officialLoading = false;
 
     private BankHttpServer server;
     private View qrLayer;
@@ -137,20 +149,26 @@ public final class BankManagerView extends FrameLayout {
         panel.addView(line, llp);
 
         LinearLayout foot = Ui.row(c);
-        addBtn = Ui.label(ctx, "＋ 添加题库（手机扫码）", 18, Ui.TEXT);
-        backBtn = Ui.label(ctx, "← 返回上一级", 18, Ui.TEXT);
-        for (TextView b : new TextView[]{addBtn, backBtn}) {
+        addBtn = Ui.label(ctx, "＋ 添加题库（扫码）", 17, Ui.TEXT);
+        officialBtn = Ui.label(ctx, "↓ 官方题库", 17, Ui.TEXT);
+        backBtn = Ui.label(ctx, "← 返回", 17, Ui.TEXT);
+        for (TextView b : new TextView[]{addBtn, officialBtn, backBtn}) {
             b.setGravity(Gravity.CENTER);
             b.setPadding(0, Ui.dp(c, 16), 0, Ui.dp(c, 16));
             b.setClickable(true);
         }
-        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0, -2, 1.5f);
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0, -2, 1.25f);
         flp.topMargin = Ui.dp(c, 12);
-        flp.rightMargin = Ui.dp(c, 6);
+        flp.rightMargin = Ui.dp(c, 4);
         foot.addView(addBtn, flp);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, -2, 1f);
+        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(0, -2, 0.95f);
+        olp.topMargin = Ui.dp(c, 12);
+        olp.leftMargin = Ui.dp(c, 4);
+        olp.rightMargin = Ui.dp(c, 4);
+        foot.addView(officialBtn, olp);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, -2, 0.8f);
         blp.topMargin = Ui.dp(c, 12);
-        blp.leftMargin = Ui.dp(c, 6);
+        blp.leftMargin = Ui.dp(c, 4);
         foot.addView(backBtn, blp);
         panel.addView(foot);
 
@@ -195,7 +213,7 @@ public final class BankManagerView extends FrameLayout {
             empty.setPadding(Ui.dp(ctx, 16), Ui.dp(ctx, 12), Ui.dp(ctx, 16), Ui.dp(ctx, 12));
             listBox.addView(empty, new LinearLayout.LayoutParams(-1, -2));
         }
-        sel = Math.max(0, Math.min(sel, n + 1));
+        sel = Math.max(0, Math.min(sel, n + 2));
         lastItem = Math.max(0, Math.min(lastItem, n - 1));
         paint();
         loadStatsAsync();
@@ -277,7 +295,8 @@ public final class BankManagerView extends FrameLayout {
                     on ? Ui.ACCENT : 0, on ? Ui.dp(ctx, 2) : 0, 12));
         }
         styleBtn(addBtn, sel == n);
-        styleBtn(backBtn, sel == n + 1);
+        styleBtn(officialBtn, sel == n + 1);
+        styleBtn(backBtn, sel == n + 2);
         if (sel < items.size()) {
             final View target = items.get(sel);
             scroll.post(() -> scroll.smoothScrollTo(0, Math.max(0, target.getTop() - Ui.dp(ctx, 6))));
@@ -293,8 +312,12 @@ public final class BankManagerView extends FrameLayout {
     // ---------------- 操作 ----------------
 
     private void activate() {
-        if (sel == n + 1) {
+        if (sel == n + 2) {
             host.closeBankManager();
+            return;
+        }
+        if (sel == n + 1) {
+            showOfficial();
             return;
         }
         if (sel == n) {
@@ -468,8 +491,210 @@ public final class BankManagerView extends FrameLayout {
         actionSel = 0;
     }
 
+    // ---------------- 官方题库 ----------------
+
+    private void showOfficial() {
+        if (!BankDownloader.enabled()) {
+            host.toast("未配置在线题库地址");
+            return;
+        }
+        closeOfficial();
+        FrameLayout layer = new FrameLayout(ctx);
+        layer.setBackgroundColor(0xE6000000);
+        layer.setClickable(true);
+        layer.setOnClickListener(v -> closeOfficial());
+
+        LinearLayout card = Ui.col(ctx);
+        card.setBackground(Ui.box(ctx, Ui.CARD, 0x33FFFFFF, Ui.dp(ctx, 1), 18));
+        card.setPadding(Ui.dp(ctx, 26), Ui.dp(ctx, 18), Ui.dp(ctx, 26), Ui.dp(ctx, 16));
+
+        card.addView(Ui.title(ctx, "官方题库", 23));
+        TextView sub = Ui.label(ctx,
+                "从在线升级同一个地址下载 · 下载后可在题库列表里选择使用", 14, Ui.DIM);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+        slp.topMargin = Ui.dp(ctx, 3);
+        slp.bottomMargin = Ui.dp(ctx, 10);
+        card.addView(sub, slp);
+
+        ScrollView sc = new ScrollView(ctx);
+        sc.setVerticalScrollBarEnabled(false);
+        officialList = Ui.col(ctx);
+        sc.addView(officialList, new FrameLayout.LayoutParams(-1, -2));
+        card.addView(sc, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        officialStatus = Ui.label(ctx, "", 14, Ui.DIM);
+        officialStatus.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(-1, -2);
+        stlp.topMargin = Ui.dp(ctx, 8);
+        card.addView(officialStatus, stlp);
+
+        TextView hint = Ui.label(ctx,
+                "家长上传的题库最多 10 万题；官方题库不受此限 · BACK 返回", 13, Ui.DIM);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(0, Ui.dp(ctx, 6), 0, 0);
+        card.addView(hint);
+
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+                (int) (getResources().getDisplayMetrics().widthPixels * 0.78f),
+                (int) (getResources().getDisplayMetrics().heightPixels * 0.66f));
+        clp.gravity = Gravity.CENTER;
+        layer.addView(card, clp);
+        addView(layer, new FrameLayout.LayoutParams(-1, -1));
+        officialLayer = layer;
+        loadOfficial(false);
+    }
+
+    private void loadOfficial(boolean force) {
+        if (officialLoading || officialLayer == null) return;
+        officialLoading = true;
+        officialBanks.clear();
+        officialRows.clear();
+        officialRowStatus.clear();
+        if (officialList != null) officialList.removeAllViews();
+        if (officialStatus != null) {
+            officialStatus.setTextColor(Ui.DIM);
+            officialStatus.setText("正在读取官方题库清单…");
+        }
+        BankDownloader.fetchManifest(force, (banks, error) -> post(() -> {
+            if (officialLayer == null || !isAttachedToWindow()) return;
+            officialLoading = false;
+            if (error != null) {
+                if (officialStatus != null) {
+                    officialStatus.setTextColor(Ui.BAD);
+                    officialStatus.setText(error);
+                }
+                return;
+            }
+            if (banks != null) officialBanks.addAll(banks);
+            officialSel = 0;
+            renderOfficial();
+        }));
+    }
+
+    private void renderOfficial() {
+        if (officialList == null) return;
+        officialList.removeAllViews();
+        officialRows.clear();
+        officialRowStatus.clear();
+        if (officialBanks.isEmpty()) {
+            TextView empty = Ui.label(ctx, "官方题库暂未发布，稍后再来看看。", 15, Ui.DIM);
+            empty.setPadding(Ui.dp(ctx, 12), Ui.dp(ctx, 20), Ui.dp(ctx, 12), Ui.dp(ctx, 20));
+            officialList.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+            if (officialStatus != null) officialStatus.setText("升级地址：" + BuildCfg.UPGRADE_BASE);
+            return;
+        }
+        for (int i = 0; i < officialBanks.size(); i++) {
+            final int idx = i;
+            BankDownloader.Entry e = officialBanks.get(i);
+            boolean installed = store.meta(e.id) != null;
+            LinearLayout row = Ui.col(ctx);
+            row.setPadding(Ui.dp(ctx, 14), Ui.dp(ctx, 10), Ui.dp(ctx, 14), Ui.dp(ctx, 10));
+            row.setClickable(true);
+            row.setOnClickListener(v -> { officialSel = idx; paintOfficial(); officialChoose(); });
+
+            String title = e.name + " · " + fmt(e.count) + " 题";
+            row.addView(Ui.title(ctx, title, 19));
+            String size = e.bytes > 0
+                    ? String.format(java.util.Locale.CHINA, "%.1f MB", e.bytes / 1048576.0)
+                    : "大小未知";
+            TextView d = Ui.label(ctx, (e.desc.isEmpty() ? "" : e.desc + " · ") + size, 13, Ui.DIM);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-1, -2);
+            dlp.topMargin = Ui.dp(ctx, 2);
+            row.addView(d, dlp);
+            TextView st = Ui.label(ctx, installed ? "已下载 · 按 OK 使用" : "按 OK 下载",
+                    13, installed ? Ui.OK : Ui.ACCENT);
+            LinearLayout.LayoutParams stp = new LinearLayout.LayoutParams(-1, -2);
+            stp.topMargin = Ui.dp(ctx, 2);
+            row.addView(st, stp);
+
+            officialRows.add(row);
+            officialRowStatus.add(st);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+            rlp.bottomMargin = Ui.dp(ctx, 8);
+            officialList.addView(row, rlp);
+        }
+        if (officialStatus != null) {
+            officialStatus.setTextColor(Ui.DIM);
+            officialStatus.setText("共 " + officialBanks.size() + " 个官方题库 · 上下选择 · OK 下载/使用");
+        }
+        paintOfficial();
+    }
+
+    private void paintOfficial() {
+        for (int i = 0; i < officialRows.size(); i++) {
+            boolean on = i == officialSel;
+            officialRows.get(i).setBackground(Ui.box(ctx, on ? CARD_ON : Ui.CARD,
+                    on ? Ui.ACCENT : 0, on ? Ui.dp(ctx, 2) : 0, 12));
+        }
+        if (officialSel >= 0 && officialSel < officialRows.size()) {
+            final View t = officialRows.get(officialSel);
+            ScrollView sc = (ScrollView) t.getParent().getParent();
+            sc.post(() -> sc.smoothScrollTo(0, Math.max(0, t.getTop() - Ui.dp(ctx, 6))));
+        }
+    }
+
+    private void officialChoose() {
+        if (officialLoading || officialDownloading) return;
+        if (officialSel < 0 || officialSel >= officialBanks.size()) return;
+        BankDownloader.Entry e = officialBanks.get(officialSel);
+        if (store.meta(e.id) != null) {
+            prefs.setActiveBankId(e.id);
+            closeOfficial();
+            refreshList();
+            host.onBankSwitched(e.name);
+            return;
+        }
+        officialDownloading = true;
+        if (officialStatus != null) {
+            officialStatus.setTextColor(Ui.ACCENT);
+            officialStatus.setText("开始下载「" + e.name + "」…");
+        }
+        TextView rowStatus = officialRowStatus.get(officialSel);
+        rowStatus.setText("下载中 0%");
+        BankDownloader.downloadAndInstall(ctx, e, store,
+                (done, total) -> post(() -> {
+                    if (officialLayer == null || !isAttachedToWindow()) return;
+                    int pct = total > 0 ? (int) Math.min(100, done * 100 / total) : -1;
+                    rowStatus.setText(pct >= 0 ? "下载中 " + pct + "%" : "下载中…");
+                    if (officialStatus != null) {
+                        officialStatus.setText(pct >= 0
+                                ? "正在下载「" + e.name + "」 " + pct + "%"
+                                : "正在下载「" + e.name + "」…");
+                    }
+                }),
+                (ok, msg, id, name) -> post(() -> {
+                    officialDownloading = false;
+                    if (officialLayer == null || !isAttachedToWindow()) return;
+                    if (ok) {
+                        if (officialStatus != null) {
+                            officialStatus.setTextColor(Ui.OK);
+                            officialStatus.setText("✓ " + msg + " · 可在列表里选择使用");
+                        }
+                        refreshList();
+                        renderOfficial();
+                    } else {
+                        if (officialStatus != null) {
+                            officialStatus.setTextColor(Ui.BAD);
+                            officialStatus.setText(msg);
+                        }
+                        rowStatus.setText("下载失败 · 按 OK 重试");
+                    }
+                }));
+    }
+
+    private void closeOfficial() {
+        if (officialLayer != null && officialLayer.getParent() == this) removeView(officialLayer);
+        officialLayer = null;
+        officialList = null;
+        officialStatus = null;
+        officialRows.clear();
+        officialRowStatus.clear();
+        officialBanks.clear();
+        officialLoading = false;
+    }
+
     private void move(int d) {
-        sel = Math.max(0, Math.min(n + 1, sel + d));
+        sel = Math.max(0, Math.min(n + 2, sel + d));
         if (sel < n) lastItem = sel;
         paint();
     }
@@ -629,6 +854,7 @@ public final class BankManagerView extends FrameLayout {
         removeCallbacks(qrWatch);
         qrLayer = null;
         qrStatus = null;
+        closeOfficial();
         // 只摘掉回调，不停服务 —— 服务是进程级的，页面关掉后旧二维码仍要能用。
         if (server != null) server.setListener(null);
         server = null;
@@ -668,20 +894,45 @@ public final class BankManagerView extends FrameLayout {
             if (k == KeyEvent.KEYCODE_BACK) closeQr();
             return true;
         }
+        if (officialLayer != null) {
+            if (k == KeyEvent.KEYCODE_BACK) {
+                closeOfficial();
+                return true;
+            }
+            if (officialDownloading) return true;
+            if (k == KeyEvent.KEYCODE_DPAD_UP) {
+                officialSel = Math.max(0, officialSel - 1);
+                paintOfficial();
+                return true;
+            }
+            if (k == KeyEvent.KEYCODE_DPAD_DOWN) {
+                officialSel = Math.min(Math.max(0, officialBanks.size() - 1), officialSel + 1);
+                paintOfficial();
+                return true;
+            }
+            if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER
+                    || k == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                officialChoose();
+                return true;
+            }
+            return true;
+        }
         if (k == KeyEvent.KEYCODE_BACK) {
             host.closeBankManager();
             return true;
         }
         if (k == KeyEvent.KEYCODE_DPAD_UP) { move(-1); return true; }
         if (k == KeyEvent.KEYCODE_DPAD_DOWN) { move(1); return true; }
-        // 底部两个按钮之间左右切换；列表里左右键不再有特殊含义，
+        // 底部三个按钮之间左右切换；列表里左右键不再有特殊含义，
         // 免得家长想删中间某一项时被「跳到按钮」的旧逻辑绕晕。
         if (k == KeyEvent.KEYCODE_DPAD_LEFT) {
-            if (sel >= n) { sel = n; paint(); }
+            if (sel == n + 1) { sel = n; paint(); }
+            else if (sel == n + 2) { sel = n + 1; paint(); }
             return true;
         }
         if (k == KeyEvent.KEYCODE_DPAD_RIGHT) {
-            if (sel >= n) { sel = n + 1; paint(); }
+            if (sel == n) { sel = n + 1; paint(); }
+            else if (sel == n + 1) { sel = n + 2; paint(); }
             return true;
         }
         if (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER
