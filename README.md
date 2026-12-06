@@ -7,7 +7,7 @@
 </p>
 
 > **当前版本 [v1.7.0](https://github.com/mtvtopcom/quizgate-tv/releases/tag/v1.7.0)** · `versionCode 10700` · 2026-12-06 发布
-> `quizgate-1.7.0.apk`（16,747,643 字节）· SHA-256 `478b1e5d128aad8df571e2106751c08c89d12c97eae627566e74b4e7d982fca9`
+> `quizgate-1.7.0.apk`（16,747,643 字节）· SHA-256 `9a3e4fe6784dd89d5643326b8fd8abafcddb3901be339177db26bf795fe6a529`
 > · [更新日志](CHANGELOG.md) · [全部 Release](https://github.com/mtvtopcom/quizgate-tv/releases)
 >
 > 已装 1.3.0 的电视不用手动下载：升级源更新后会提示新版本（可点「以后再说」跳过）。

@@ -140,7 +140,7 @@ public final class BankManagerView extends FrameLayout {
         scroll.addView(listBox, new FrameLayout.LayoutParams(-1, -2));
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-        // 底部两个按钮：添加题库 + 返回上一级。返回放这里是因为顶部那块在电视上点不到。
+        // 底部三颗按钮：添加题库（扫码）/ 官方题库 / 返回。返回放这里是因为顶部那块在电视上点不到。
         // 上面压一条细分割线，让按钮行看起来是「底部工具条」，不是孤零零浮在画面中间。
         View line = new View(c);
         line.setBackgroundColor(0x26FFFFFF);
@@ -176,8 +176,11 @@ public final class BankManagerView extends FrameLayout {
         View bottomSafe = new View(c);
         panel.addView(bottomSafe, new LinearLayout.LayoutParams(-1, 0, 0.42f));
 
+        // 三颗按钮的 sel 必须与 paint()/activate() 的 n / n+1 / n+2 一一对应，
+        // 少写一个分支就会出现「点返回却进了官方题库」。
         addBtn.setOnClickListener(v -> { sel = n; paint(); activate(); });
-        backBtn.setOnClickListener(v -> { sel = n + 1; paint(); activate(); });
+        officialBtn.setOnClickListener(v -> { sel = n + 1; paint(); activate(); });
+        backBtn.setOnClickListener(v -> { sel = n + 2; paint(); activate(); });
 
         refreshList();
     }
