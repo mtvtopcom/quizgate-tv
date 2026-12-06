@@ -386,12 +386,12 @@ public class GateService extends Service implements MaskView.Host {
             int ovMin = intent.getIntExtra("durationMin", 0);
             long ovMs = intent.getLongExtra("remainingMs", -1L);
             if (ovMin > 0) prefs.setDurationMin(ovMin);
-            long base = prefs.mode() == GateRules.MODE_BANK
+            long base = prefs.bankActive()
                     ? prefs.balanceMs() : prefs.durationMin() * 60_000L;
             remaining = ovMs > 0 ? ovMs : base;
             int startPhase = Prefs.RUNNING;
             // 时间银行：余额不够最低门槛就不能开始看，先进入答题遮罩攒时间
-            if (prefs.mode() == GateRules.MODE_BANK
+            if (prefs.bankActive()
                     && remaining < prefs.minBankMin() * 60_000L) startPhase = Prefs.LOCKED;
             if (!prefs.inWindow()) startPhase = Prefs.OUT;
             prefs.saveSnapshot(startPhase, remaining);
@@ -468,7 +468,7 @@ public class GateService extends Service implements MaskView.Host {
                     watchMs += delta;
                     // 看满阈值：进入休息，本帧不再扣余额。「不休息」时整条规则跳过。
                     if (prefs.restOn() && watchMs >= prefs.watchLimitMin() * 60_000L) {
-                        prefs.tickRuleState(prefs.mode() == GateRules.MODE_BANK
+                        prefs.tickRuleState(prefs.bankActive()
                                 ? remaining : prefs.balanceMs(), watchMs);
                         enterRest();
                         h.postDelayed(this, TICK_MS);
@@ -483,7 +483,7 @@ public class GateService extends Service implements MaskView.Host {
                 }
                 if (++tickCount % 5 == 0) {              // 约 1s 一次心跳
                     prefs.tickSnapshot(remaining);
-                    prefs.tickRuleState(prefs.mode() == GateRules.MODE_BANK
+                    prefs.tickRuleState(prefs.bankActive()
                             ? remaining : prefs.balanceMs(), watchMs);
                     updateMini();
                     // 点「开始计时」后应用界面就关了，只有服务在跑。每 60s 刷新一次
@@ -560,7 +560,7 @@ public class GateService extends Service implements MaskView.Host {
 
     private void enterRest() {
         long until = System.currentTimeMillis() + Math.max(1, prefs.restMin()) * 60_000L;
-        long bal = prefs.mode() == GateRules.MODE_BANK ? remaining : prefs.balanceMs();
+        long bal = prefs.bankActive() ? remaining : prefs.balanceMs();
         prefs.saveRuleState(prefs.streak(), prefs.wrongToday(), prefs.unlockToday(),
                 prefs.cooldownUntil(), bal, 0L, until, prefs.ruleDayKey());
         prefs.markRestStart(until, prefs.restMin());
@@ -640,7 +640,7 @@ public class GateService extends Service implements MaskView.Host {
             return;
         }
         prefs.saveSnapshot(Prefs.LOCKED, 0);
-        if (prefs.mode() == GateRules.MODE_BANK) prefs.tickRuleState(0L, watchMs);
+        if (prefs.bankActive()) prefs.tickRuleState(0L, watchMs);
         remaining = 0;
         removeMini();
         if (screenOn()) {
@@ -807,7 +807,7 @@ public class GateService extends Service implements MaskView.Host {
         // 输对口令后给一段宽限继续观看，但不会停止守护。
         long grace = Math.max(1, prefs.extendMin()) * 60_000L;
         long bal = prefs.balanceMs();
-        if (prefs.mode() == GateRules.MODE_BANK) {
+        if (prefs.bankActive()) {
             bal = Math.max(bal, grace);
             remaining = bal;
         } else {

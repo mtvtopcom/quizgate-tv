@@ -311,8 +311,20 @@ public final class Prefs {
      * 恢复时的可信时长。答题积累模式下「剩余时间」就是余额池，
      * 不能拿旧的 durationMin 冒充，否则强停复活后余额会凭空回到初始时长。
      */
+    /**
+     * 真的是「答题积累」在跑吗。
+     *
+     * <p>选「答题关」时只把 {@code quizOn} 置 false，{@code mode} 仍是 0..3（{@code MODE_OFF}
+     * 只在 UI 层），所以只看 {@code mode() == MODE_BANK} 会把答题关当成答题积累：余额被
+     * 每秒刷成本次剩余、进休息时再刷一次、锁定/口令放行时还会把余额顶到宽限值。
+     * 凡是问「余额是不是权威时长」的地方都该问这里。
+     */
+    public boolean bankActive() {
+        return quizOn() && mode() == GateRules.MODE_BANK;
+    }
+
     public long remainingMs() {
-        if (mode() == GateRules.MODE_BANK) return balanceMs();
+        if (bankActive()) return balanceMs();
         return sp.getLong("remainingMs", durationMin() * 60_000L);
     }
 

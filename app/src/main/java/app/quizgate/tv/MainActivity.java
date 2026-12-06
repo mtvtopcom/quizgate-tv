@@ -2071,7 +2071,7 @@ public class MainActivity extends Activity {
             big = "--:--";
         } else if (p == Prefs.LOCKED) {
             // 答题积累的锁定是「余额不够门槛」，余额本身还在，直接显示攒了多少比 0:00 有用
-            if (prefs.mode() == GateRules.MODE_BANK && prefs.remainingMs() > 0) {
+            if (prefs.bankActive() && prefs.remainingMs() > 0) {
                 phase = "余额不足 · 点「答题加时间」";
                 big = Core.fmt(prefs.remainingMs());
             } else {

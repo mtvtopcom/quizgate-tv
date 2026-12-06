@@ -205,14 +205,31 @@ public final class BankStore {
         Meta m = readMeta(dir);
         if (m == null) return fail(r, "题库信息损坏，无法追加");
 
+        // 先按「还剩多少位」掐一刀再读整库：90k 的老库 + 30k 的新批一次性读进来，
+        // 电视上会被内核 SIGKILL（实测 D2/Redmi MAX 100）。这里先算出放得下的部分。
+        int room = MAX_BANK - m.count;
+        if (room <= 0) {
+            r.total = m.count;
+            return fail(r, "题库已达上限 " + MAX_BANK + " 题，无法再追加");
+        }
+        List<BankQuestion> batch = questions;
+        int overflow = 0;
+        if (questions.size() > room) {
+            batch = new ArrayList<>(questions.subList(0, room));
+            overflow = questions.size() - batch.size();
+        }
+
         List<BankQuestion> all = readAllShards(dir);
         // 排重键用「去掉所有空白 + 转小写」的题干：同一道题换个排版不该算新题。
         // seen 同时覆盖「与库里已有题重复」和「本次上传内部重复」两种情况。
         Set<String> seen = new HashSet<>();
         for (BankQuestion q : all) seen.add(stemKey(q.stem));
 
+        if (overflow > 0) {
+            r.errors.add("题库已达上限 " + MAX_BANK + " 题，剩余 " + overflow + " 题未导入");
+        }
         int skipped = 0;
-        for (BankQuestion q : questions) {
+        for (BankQuestion q : batch) {
             if (all.size() >= MAX_BANK) {
                 r.errors.add("题库已达上限 " + MAX_BANK + " 题，剩余题目未导入");
                 break;
@@ -233,7 +250,7 @@ public final class BankStore {
             r.merged = true;
             r.bankId = id;
             r.bankName = m.name;
-            r.accepted = questions.size() - skipped;
+            r.accepted = batch.size() - skipped;
             r.skipped = skipped;
             r.total = all.size();
             r.message = "已并入「" + m.name + "」：新增 " + r.accepted + " 题"
@@ -506,6 +523,10 @@ public final class BankStore {
             if (r.errors.isEmpty()) r.errors.add("请检查文件格式");
             return r;
         }
+        // 进门后的 JSONObject 树比题目对象重得多：3 万题大约几十 MB，留着它再叠加
+        // 「读整库 + 写整库」就会把电视上的进程顶死。这里主动松手，让 GC 先收掉。
+        items = null;
+        body = null;
 
         ImportResult out;
         if ("merge".equals(mode)) {
@@ -784,8 +805,11 @@ public final class BankStore {
     }
 
     private void writeShards(File dir, List<BankQuestion> list) throws Exception {
+        // 不能「先把旧分片全删了再写新的」：写到一半被系统杀掉（内存不够时内核直接
+        // SIGKILL），题库就变成 meta 里还剩几万题、磁盘上一片空，等于整个库被清掉。
+        // 现在每片用 atomicWrite 原子替换，全部写完再删这次没写到的旧片。
         File[] old = dir.listFiles((d, n) -> n.startsWith("q_") && n.endsWith(".json"));
-        if (old != null) for (File f : old) f.delete();
+        Set<String> written = new HashSet<>();
 
         Map<String, List<BankQuestion>> groups = new HashMap<>();
         for (BankQuestion q : list) {
@@ -793,13 +817,26 @@ public final class BankStore {
             groups.computeIfAbsent(key, k -> new ArrayList<>()).add(q);
         }
         for (Map.Entry<String, List<BankQuestion>> e : groups.entrySet()) {
-            JSONArray arr = new JSONArray();
-            for (BankQuestion q : e.getValue()) arr.put(q.toJson());
-            JSONObject root = new JSONObject();
-            root.put("version", 1);
-            root.put("items", arr);
-            atomicWrite(new File(dir, "q_" + e.getKey() + ".json"), root.toString());
+            // 逐片拼字符串再写：原来先给整库建一个 JSONArray（10 万题时等于再复制一份
+            // 全量 JSONObject），电视上会直接被内核杀掉。这里一片一片来，写完就丢。
+            StringBuilder sb = new StringBuilder(256 * 1024);
+            sb.append("{\"version\":1,\"items\":[");
+            boolean first = true;
+            for (BankQuestion q : e.getValue()) {
+                if (!first) sb.append(',');
+                first = false;
+                sb.append(q.toJson().toString());
+            }
+            sb.append("]}");
+            String name = "q_" + e.getKey() + ".json";
+            atomicWrite(new File(dir, name), sb.toString());
+            written.add(name);
+            e.getValue().clear();
         }
+        groups.clear();
+
+        // 这次没写到的旧分片说明该年级/科目的题已经空了，收尾再删。
+        if (old != null) for (File f : old) if (!written.contains(f.getName())) f.delete();
     }
 
     private static String subjectKeyOf(String subject) {
