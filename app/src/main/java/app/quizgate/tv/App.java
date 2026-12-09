@@ -97,5 +97,9 @@ public class App extends Application {
                 System.exit(10);
             }
         });
+
+        // 1.7.1：组件启停状态存在系统包管理器里，重启/覆盖升级/强停后可能与偏好不一致。
+        // 进程一起就对齐一次；这里不拉起任何东西，只是把桌面图标切到该有的状态。
+        LauncherIcon.sync(ctx);
     }
 }

@@ -28,6 +28,8 @@ public class MaskView extends FrameLayout {
          * 返回累加后的余额毫秒，供遮罩顶部显示。
          */
         long onEarnCorrect();
+        /** 「答题加时间」答错：按秒扣余额，返回剩余冷却毫秒。 */
+        long onEarnWrong();
         /** 退出「答题加时间」：宿主摘掉自己的加时间窗口（不是锁屏遮罩）。 */
         void onEarnExit();
     }
@@ -269,7 +271,8 @@ public class MaskView extends FrameLayout {
             // 加时间模式不关心门槛，只显示「现在攒了多少、答对能加多少」
             kicker.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
             String t = "答题加时间 · 已攒 " + Core.fmt(prefs.balanceMs())
-                    + " · 答对 +" + Math.max(1, prefs.perAnswerMin()) + " 分钟";
+                    + " · 答对 +" + GateRules.secText(prefs.perAnswerSec())
+                    + " · 答错 −" + GateRules.secText(prefs.perWrongSec());
             kicker.setText(q.fallback ? t + " · 已用默认题库" : t);
         } else if (q.fallback) {
             kicker.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
@@ -345,15 +348,16 @@ public class MaskView extends FrameLayout {
                 // 加时间：只加余额，不判门槛、不改连对，答完自动换下一题接着攒
                 long bal = host.onEarnCorrect();
                 feedback.setTextColor(Ui.OK);
-                String t = "＋" + Math.max(1, prefs.perAnswerMin()) + " 分钟，已攒 " + Core.fmt(bal);
+                String gain = "＋" + GateRules.secText(prefs.perAnswerSec());
+                String t = gain + "，已攒 " + Core.fmt(bal);
                 if (bal >= GateRules.BANK_MAX_MIN * 60_000L) {
-                    t = "＋" + Math.max(1, prefs.perAnswerMin()) + " 分钟，已攒 "
-                            + Core.fmt(bal) + "（已到上限）";
+                    t = gain + "，已攒 " + Core.fmt(bal) + "（已到上限）";
                 }
                 feedback.setText(t);
                 kicker.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
                 kicker.setText("答题加时间 · 已攒 " + Core.fmt(bal)
-                        + " · 答对 +" + Math.max(1, prefs.perAnswerMin()) + " 分钟");
+                        + " · 答对 +" + GateRules.secText(prefs.perAnswerSec())
+                        + " · 答错 −" + GateRules.secText(prefs.perWrongSec()));
                 postDelayed(this::nextQuestion, 700);
                 return;
             }
@@ -374,8 +378,18 @@ public class MaskView extends FrameLayout {
             opts[q.answer].setBackgroundColor(0xFF1F6F45);
             feedback.setTextColor(Ui.BAD);
             String ex = q.explain == null || q.explain.isEmpty() ? "" : "　" + q.explain;
-            long cd = host.onWrong();
-            feedback.setText("正确答案是「" + q.options[q.answer] + "」" + ex
+            long cd;
+            String penalty;
+            if (earn) {
+                cd = host.onEarnWrong();
+                penalty = prefs.perWrongSec() > 0
+                        ? "　积分 −" + GateRules.secText(prefs.perWrongSec()) : "";
+            } else {
+                cd = host.onWrong();
+                penalty = prefs.bankActive() && prefs.perWrongSec() > 0
+                        ? "　积分 −" + GateRules.secText(prefs.perWrongSec()) : "";
+            }
+            feedback.setText("正确答案是「" + q.options[q.answer] + "」" + ex + penalty
                     + (cd > 0 ? "　冷却 " + (cd / 1000) + " 秒" : ""));
             // 不自动跳题：解析要留给用户看完，亮出「下一题」，他按 OK / 点这一行才继续。
             // 540dp 高的电视上「解析两行 + 按钮 + 品牌角标」会顶出屏幕，等按钮出现时先收起

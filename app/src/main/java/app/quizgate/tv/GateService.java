@@ -53,6 +53,8 @@ public class GateService extends Service implements MaskView.Host {
     public static final String ACTION_EARN_QUIZ = "app.quizgate.tv.EARN_QUIZ";
     /** 关闭「答题加时间」遮罩（返回键 / 攒够了）。 */
     public static final String ACTION_EARN_EXIT = "app.quizgate.tv.EARN_EXIT";
+    /** 家长在设置里清空累计积分：运行中立刻锁定，停止状态只清余额。 */
+    public static final String ACTION_CLEAR_BALANCE = "app.quizgate.tv.CLEAR_BALANCE";
     /** ACTION_UI_STATE 的 extra：界面是否可见。 */
     public static final String EXTRA_VISIBLE = "visible";
 
@@ -208,6 +210,8 @@ public class GateService extends Service implements MaskView.Host {
             Log.e(TAG, "safe_mode 连续 " + Prefs.MAX_CRASH + " 次崩溃（最后一次 " + prefs.crashInfo()
                     + "）-> 停止守护，不再重启");
             notify("守护已停止（安全模式）：连续崩溃，请到设置页处理");
+            // 熔断后守护不再跑；图标必须回来，否则家长连设置页都找不到
+            LauncherIcon.setHidden(this, false);
             return false;
         }
         bootAt = SystemClock.uptimeMillis();
@@ -228,6 +232,8 @@ public class GateService extends Service implements MaskView.Host {
         if (ACTION_DISABLE.equals(action)) {
             // 总开关：彻底停下守护，通知监听也不会再把它拉起来
             prefs.setGateOn(false);
+            // 停止软件 = 立刻把桌面图标还给家长；这条分支随后就 stopSelf，不会走到 reconcile
+            LauncherIcon.setHidden(this, false);
             // 停止软件＝这次防护结束，下次启动重新计时：累计观看清零，正在休息的直接解除
             // （否则重启后的第一帧会因为「休息已到期」再闪一次遮罩）。
             prefs.resetWatchAndRest();
@@ -324,6 +330,25 @@ public class GateService extends Service implements MaskView.Host {
             dismissEarn();
             return START_STICKY;
         }
+        if (ACTION_CLEAR_BALANCE.equals(action)) {
+            // 余额是权威值一次写清：streak/冷却/跨天计数是孩子的答题过程态，不清。
+            prefs.saveRuleState(prefs.streak(), prefs.wrongToday(), prefs.unlockToday(),
+                    prefs.cooldownUntil(), 0L, watchMs, prefs.restUntil(), prefs.ruleDayKey());
+            remaining = 0;
+            dismissEarn();
+            // 正在观看 → 立刻转 LOCKED 挂答题遮罩；休息/看电视时间外由 reconcile 维持原阶段。
+            int cp = prefs.phase();
+            if (cp == Prefs.RUNNING && prefs.quizOn()) {
+                lock();
+            } else {
+                if (cp == Prefs.LOCKED) prefs.saveSnapshot(Prefs.LOCKED, 0);
+                reconcile();
+            }
+            updateMini();
+            updateNotification();
+            notify("累计积分已清空");
+            return START_STICKY;
+        }
         if (ACTION_ENABLE.equals(action)) {
             prefs.setGateOn(true);
             // 家长是在首页点「启动软件」的：App.uiVisible 此刻为 true，
@@ -408,6 +433,7 @@ public class GateService extends Service implements MaskView.Host {
         if (!Settings.canDrawOverlays(this)) {
             Log.w(TAG, "no overlay permission -> 守护不可信，会话作废");
             prefs.resetSession();
+            LauncherIcon.setHidden(this, false);
             notify("缺少悬浮窗权限，守护已停止");
             stopSelf();
             return START_NOT_STICKY;
@@ -724,7 +750,7 @@ public class GateService extends Service implements MaskView.Host {
         int streak = prefs.streak() + 1;
         int unlockToday = prefs.unlockToday();
         long balance = prefs.balanceMs()
-                + (mode == GateRules.MODE_BANK ? prefs.perAnswerMin() * 60_000L : 0L);
+                + (mode == GateRules.MODE_BANK ? prefs.perAnswerSec() * 1000L : 0L);
         int need = GateRules.needed(mode, prefs.fixedNeed(), prefs.firstNeed(),
                 prefs.stepAdd(), unlockToday);
         boolean unlocked = GateRules.unlocked(mode, balance,
@@ -758,29 +784,36 @@ public class GateService extends Service implements MaskView.Host {
         return unlocked;
     }
 
-    /** 答错：连对归零；冷却按当日累计次数 5/10/20/30 秒，绝对时间落盘。 */
+    /** 答错：连对归零；答题积累按秒扣分（最低 0）；冷却按当日累计次数 5/10/20/30 秒。 */
     @Override public long onWrong() {
         int wrong = prefs.wrongToday() + 1;
         long cd = GateRules.cooldownApplies(prefs.mode()) ? GateRules.cooldownMs(wrong) : 0L;
         long until = cd > 0 ? System.currentTimeMillis() + cd : 0L;
+        boolean bank = prefs.bankActive();
+        long bal = bank
+                ? GateRules.subSec(prefs.balanceMs(), prefs.perWrongSec())
+                : prefs.balanceMs();
         prefs.saveRuleState(0, wrong, prefs.unlockToday(), until,
-                prefs.balanceMs(), watchMs, prefs.restUntil(), prefs.ruleDayKey());
-        Log.i(TAG, "wrong #" + wrong + " cooldown=" + cd + "ms");
+                bal, watchMs, prefs.restUntil(), prefs.ruleDayKey());
+        // 遮罩进度直接读 prefs.balanceMs()，这里不碰 remaining：
+        // 锁定态的 remaining 是 0，写进去反而会让下次切方式时误判「还有时间」。
+        Log.i(TAG, "wrong #" + wrong + " cooldown=" + cd + "ms bank=" + bank
+                + " balance=" + Core.fmt(bal));
         return cd;
     }
 
     /**
-     * 「答题加时间」答对一题：余额 +perAnswerMin，封顶 120 分钟。
+     * 「答题加时间」答对一题：余额 +perAnswerSec，封顶 120 分钟。
      * 刻意不走 onCorrect()：那条路径会改 streak / unlockToday / 判定解锁门槛，
      * 而「主动攒时间」不该消耗阶梯计数，也不该因为攒够门槛就立刻把遮罩摘掉。
      *
      * @return 累加后的余额毫秒
      */
     @Override public long onEarnCorrect() {
-        long add = Math.max(1, prefs.perAnswerMin()) * 60_000L;
+        long add = Math.max(1, prefs.perAnswerSec()) * 1000L;
         long cap = GateRules.BANK_MAX_MIN * 60_000L;
         long before = prefs.balanceMs();
-        long bal = Math.min(cap, before + add);
+        long bal = GateRules.capBank(GateRules.addSec(before, prefs.perAnswerSec()));
         remaining = bal;
         int p = prefs.phase();
         // 在软件页面里余额攒够门槛时，phase 直接从 LOCKED 转 RUNNING，回电视就能看
@@ -793,9 +826,29 @@ public class GateService extends Service implements MaskView.Host {
         }
         updateMini();
         updateNotification();
-        Log.i(TAG, "earn +" + (add / 60_000L) + "min " + Core.fmt(before)
+        Log.i(TAG, "earn +" + GateRules.secText((int) (add / 1000L)) + " " + Core.fmt(before)
                 + " -> " + Core.fmt(bal) + (bal >= cap ? "（已封顶）" : ""));
         return bal;
+    }
+
+    /**
+     * 「答题加时间」答错：积分按秒扣到 0 为止，保留单题模式的冷却（默认无冷却）。
+     * 加时间遮罩不参与连对/解锁，所以这里只动余额。
+     */
+    @Override public long onEarnWrong() {
+        int wrong = prefs.wrongToday() + 1;
+        long cd = GateRules.cooldownApplies(prefs.mode()) ? GateRules.cooldownMs(wrong) : 0L;
+        long until = cd > 0 ? System.currentTimeMillis() + cd : 0L;
+        long before = prefs.balanceMs();
+        long bal = GateRules.subSec(before, prefs.perWrongSec());
+        prefs.saveRuleState(prefs.streak(), wrong, prefs.unlockToday(), until,
+                bal, watchMs, prefs.restUntil(), prefs.ruleDayKey());
+        remaining = bal;
+        updateMini();
+        updateNotification();
+        Log.i(TAG, "earn wrong -" + GateRules.secText(prefs.perWrongSec())
+                + " " + Core.fmt(before) + " -> " + Core.fmt(bal));
+        return cd;
     }
 
     @Override public void onEarnExit() {
@@ -856,12 +909,16 @@ public class GateService extends Service implements MaskView.Host {
         // 家长主动结束 = 这次服务是健康的，不能因为「短会话反复起停」被算成异常启动
         prefs.markStable();
         prefs.resetSession();
+        LauncherIcon.setHidden(this, false);
         notify("会话已结束");
         stopForeground(true);
         stopSelf();
     }
 
     private void reconcile() {
+        // 1.7.1：图标跟随「开启隐藏 + 守护中」这条总状态。必须放在 inAppSurface 的早退之前，
+        // 家长在软件页面里调设置时也要保持/恢复正确的桌面图标。
+        LauncherIcon.sync(this);
         int p = prefs.phase();
         // 家长在软件自己的页面里：一律不挂窗。否则在设置页调参数会被锁屏遮罩盖住，
         // 也没法点「答题加时间」。phase 照常推进，等回到电视（ui_state=false）再 reconcile 补挂。

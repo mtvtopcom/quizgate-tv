@@ -82,9 +82,24 @@ public final class Prefs {
     public int stepAdd() { return sp.getInt("stepAdd", 2); }
     public void setStepAdd(int v) { sp.edit().putInt("stepAdd", clamp(v, 1, 10)).commit(); }
 
-    /** 答题积累：每答对一题攒多少分钟（1..60）。 */
-    public int perAnswerMin() { return sp.getInt("perAnswerMin", 1); }
-    public void setPerAnswerMin(int v) { sp.edit().putInt("perAnswerMin", clamp(v, 1, 60)).commit(); }
+    /**
+     * 答题加时间：答对一题加多少秒（1..3600）。
+     * <p>1.7.0 及以前只有分钟版 {@code perAnswerMin}（默认 1），1.7.1 起以秒为权威单位。
+     * 迁移只在读取时做：老数据没有 {@code perAnswerSec} 键就把分钟 ×60 当默认值；
+     * 家长改过之后写新键、老键留着不再读，覆盖升级也不会把新设置打回分钟档。
+     */
+    public int perAnswerSec() {
+        if (sp.contains("perAnswerSec")) return clamp(sp.getInt("perAnswerSec", 60), 1, 3600);
+        return clamp(sp.getInt("perAnswerMin", 1), 1, 60) * 60;
+    }
+    public void setPerAnswerSec(int v) { sp.edit().putInt("perAnswerSec", clamp(v, 1, 3600)).commit(); }
+
+    /**
+     * 答题减时间：答错一题扣多少秒（0..3600），0 = 不扣分（沿用旧行为）。
+     * 扣分最低到 0 为止，不产生负余额；答错仍按当日累计次数冷却。
+     */
+    public int perWrongSec() { return clamp(sp.getInt("perWrongSec", 0), 0, 3600); }
+    public void setPerWrongSec(int v) { sp.edit().putInt("perWrongSec", clamp(v, 0, 3600)).commit(); }
 
     /** 答题积累·起看门槛：每次启动软件时，余额满这么多分钟才直接放行（1..240）。 */
     public int minBankMin() { return sp.getInt("minBankMin", 10); }
@@ -125,6 +140,13 @@ public final class Prefs {
     /** 出题时暂停正在播放的节目，默认开。 */
     public boolean pauseOnQuiz() { return sp.getBoolean("pauseOnQuiz", true); }
     public void setPauseOnQuiz(boolean v) { sp.edit().putBoolean("pauseOnQuiz", v).commit(); }
+
+    /**
+     * 1.7.1「隐藏图标」：默认关。它只是「允许隐藏」的开关，真正隐藏的时机由守护状态决定，
+     * 见 {@link LauncherIcon#sync(Context)}。老数据没有这个键，覆盖升级后保持桌面图标可见。
+     */
+    public boolean hideIcon() { return sp.getBoolean("hideIcon", false); }
+    public void setHideIcon(boolean v) { sp.edit().putBoolean("hideIcon", v).commit(); }
 
     public int minuteOfDay() {
         java.util.Calendar c = java.util.Calendar.getInstance();

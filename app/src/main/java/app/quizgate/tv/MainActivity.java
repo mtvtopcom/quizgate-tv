@@ -37,11 +37,15 @@ public class MainActivity extends Activity {
     private LinearLayout content;
 
     private TextView valueDuration, valueExtend, valueGrade, valuePin, valueRecovery, valueGuard;
+    /** 1.7.1「隐藏图标」开关行：全局项，默认关。 */
+    private TextView valueHideIcon;
     private TextView valueVersion, valueLog;
     /** 1.6.0 规则引擎设置行（只在「答题方式」页里按方式显示）。 */
     private TextView valueFixedNeed, valueFirstNeed, valueStepAdd,
             valuePer, valueMinBank, valueWindow, valueRest,
             valueReset, valuePause, valueCarryOver;
+    /** 1.7.1 答题积分：答对加多少秒、答错减多少秒、清空当前积分。 */
+    private TextView valueWrongSec, valueClearBalance;
     private TextView anchorWarn;
     /** 设置页的第一项（本次时长）。顶部返回按钮在 1.2.9 删掉后，焦点默认落在这里。 */
     private View firstRow;
@@ -69,10 +73,26 @@ public class MainActivity extends Activity {
      * （电视遥控器上 RadioGroup 的焦点跨行行为不可控，D2 上还踩过假焦点）。
      */
     private LinearLayout modePickBox;
-    private TextView modeIntro, modeSectionLabel, modeOffNote, modeBankNote;
+    private TextView modeIntro, modeOffNote, modeBankNote;
     private final java.util.List<TextView> modeBullets = new ArrayList<>();
     private final java.util.List<TextView> modeNames = new ArrayList<>();
     private final java.util.List<TextView> modeSummaries = new ArrayList<>();
+    /** 每一组的展开箭头（▸ 收起 / ▾ 展开）。 */
+    private final java.util.List<TextView> modeArrows = new ArrayList<>();
+    /** 每一组的可点标题行。 */
+    private final java.util.List<View> modeHeaders = new ArrayList<>();
+    /** 每一组的展开区；参数容器展开时搬进对应的这一个。 */
+    private final java.util.List<LinearLayout> modeBodies = new ArrayList<>();
+    /**
+     * 1.7.1 手风琴：所有方式的参数行只建一份，放在这个容器里，
+     * 展开哪一组就把它整块搬进那一组的展开区。不能每组建一份——
+     * 同一个 Prefs 键会有多份副本互相覆盖，改一处另一处还是旧值。
+     */
+    private LinearLayout paramsBox;
+    /** 全部收起。不能用 -1：-1 是 MODE_OFF（答题关）这个真实取值。 */
+    private static final int FOLD_NONE = -2;
+    /** 当前展开的方式；FOLD_NONE = 全收起。进页面时默认展开正在用的那种。 */
+    private int expandedMode = FOLD_NONE;
     private final int[] modeIds = {GateRules.MODE_DELAY, GateRules.MODE_STREAK,
             GateRules.MODE_UNLOCK, GateRules.MODE_BANK, GateRules.MODE_OFF};
     /** 设置页里的「运行日志」子页；null = 没打开。 */
@@ -171,24 +191,27 @@ public class MainActivity extends Activity {
         content.addView(anchorWarn, awlp);
         anchorWarn.setVisibility(View.GONE);
 
-        // 答题方式页的选择区（只在「答题方式」页显示）。放在参数行之前：
-        // 家长点进来先看到「有哪几种方式、现在用哪种」，再往下才是这一种的参数。
+        // 答题方式页的选择区（只在「答题方式」页显示），顺带建出参数容器 paramsBox。
+        // 下面 addParam() 建的行都进 paramsBox，展开哪个方式就搬到哪个方式的展开区里。
         buildModePicker();
 
-        valueDuration = addRow("本次时长", this::openDurationPanel);
-        valueExtend = addRow("答对延长", this::openExtendPanel);
-        valueFixedNeed = addRow("连对题数", this::openFixedNeedPanel);
-        valueFirstNeed = addRow("首次解锁题数", this::openFirstNeedPanel);
-        valueStepAdd = addRow("之后每次题数", this::openStepAddPanel);
-        valuePer = addRow("每题攒分钟", this::openPerAnswerPanel);
-        valueMinBank = addRow("起看门槛", this::openMinBankPanel);
+        valueDuration = addParam("本次时长", this::openDurationPanel);
+        valueExtend = addParam("答对延长", this::openExtendPanel);
+        valueFixedNeed = addParam("连对题数", this::openFixedNeedPanel);
+        valueFirstNeed = addParam("首次解锁题数", this::openFirstNeedPanel);
+        valueStepAdd = addParam("之后每次题数", this::openStepAddPanel);
+        valuePer = addParam("答对加时间", this::openPerAnswerPanel);
+        valueWrongSec = addParam("答错减时间", this::openWrongSecPanel);
+        valueMinBank = addParam("起看门槛", this::openMinBankPanel);
+        // 顺序按「攒 → 跨天 → 清空」排：清空是最后一颗动作按钮，别夹在参数中间
+        valueCarryOver = addParam("余额跨天", this::toggleBalanceCarryOver);
+        valueClearBalance = addParam("清空当前累计积分", this::promptClearBalance);
         valueWindow = addRow("看电视时间", this::openWindowPanel);
         // 「连续观看上限」和「强制休息」原本是同一个键（watchLimitMin）的两个入口，
         // 改一个另一个跟着变，家长以为是两条设置打架。1.6.2 只留这一行。
         valueRest = addRow("看多久歇多久", this::openRestPanel);
         valueReset = addRow("每日重置", this::openResetPanel);
         valuePause = addRow("答题暂停播放", this::togglePauseOnQuiz);
-        valueCarryOver = addRow("余额跨天", this::toggleBalanceCarryOver);
         valueGrade = addRow("题目年级", this::openStagePanel);
         valueBank = addRow("题库管理", this::showBankManager);
         valuePin = addRow("家长口令", this::promptSetPin);
@@ -196,6 +219,7 @@ public class MainActivity extends Activity {
         // 1.3.0：授权自检、显示权限按钮、卸载留痕全部收进「守护状态」子页，
         // 设置页只留这一个入口。家长按进去能看到每一项的状态与修复命令。
         valueGuard = addRow("守护状态", this::showGuardPanel);
+        valueHideIcon = addRow("隐藏图标", this::toggleHideIcon);
         valueVersion = addRow("当前版本", () -> toast(versionText()));
 
         // 顶部返回按钮删掉后，进设置页的默认焦点落在「看电视时间」上
@@ -214,19 +238,35 @@ public class MainActivity extends Activity {
         backBottom.setOnClickListener(v -> showHome());
     }
 
-    // ---------- 答题方式页：5 条单选 + 按需参数 ----------
+    // ---------- 答题方式页：5 组可折叠的方式，设置跟着方式走 ----------
 
     /**
-     * 答题方式页的选择区。一页式：5 条单选在上，参数在下面只出这一种方式要用的行，
-     * 选完立刻生效，不需要「保存」，也不再跳第二个页面。
+     * 答题方式页的选择区（1.7.1 改成一屏手风琴）。
+     * <p>每条方式是一「组」：一行标题（● 名称 摘要 ▾）可点，点开就在它正下方展开
+     * 这一种方式的参数，点回去收起。参数行只建一份、展开时搬到当前这组的展开区里，
+     * 所以「连对题数」这类键不会出现两份互相覆盖的副本。
      */
     private void buildModePicker() {
-        modeIntro = Ui.label(this, "选一种答题方式，选中即生效；下面的设置只显示这种方式要用的参数。",
+        modeIntro = Ui.label(this,
+                "点一种方式就在它下面展开它的设置，选中即生效；再点一次收起。",
                 18, Ui.DIM);
         modeIntro.setVisibility(View.GONE);
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(-1, -2);
         ilp.topMargin = Ui.dp(this, 12);
         content.addView(modeIntro, ilp);
+
+        // 参数容器：全页只建一份，展开某组时整块搬进那组的展开区。放在建行之前，
+        // 后面 addParam() 建出来的行都进这里。
+        paramsBox = new LinearLayout(this);
+        paramsBox.setOrientation(LinearLayout.VERTICAL);
+
+        // 答题积累专属说明：余额跨会话保留，家长需要一处能看到「现在攒了多少、
+        // 门槛是多少、答一题加多少」。它是这组的头一块，文本由 refresh() 按当前值填。
+        modeBankNote = Ui.label(this, "", 19, Ui.TEXT);
+        modeBankNote.setBackgroundResource(R.drawable.opt_bg);
+        modeBankNote.setPadding(Ui.dp(this, 26), Ui.dp(this, 18), Ui.dp(this, 26), Ui.dp(this, 18));
+        modeBankNote.setVisibility(View.GONE);
+        paramsBox.addView(modeBankNote, new LinearLayout.LayoutParams(-1, -2));
 
         modePickBox = Ui.col(this);
         modePickBox.setVisibility(View.GONE);
@@ -236,6 +276,11 @@ public class MainActivity extends Activity {
 
         for (int i = 0; i < modeIds.length; i++) {
             final int mode = modeIds[i];
+
+            // 一组 = 标题行 + 展开区，同组两块相邻，遥控器按 ↓ 就进到这一种的设置里
+            LinearLayout group = new LinearLayout(this);
+            group.setOrientation(LinearLayout.VERTICAL);
+
             LinearLayout row = Ui.row(this);
             row.setBackgroundResource(R.drawable.opt_bg);
             row.setFocusable(true);
@@ -256,9 +301,25 @@ public class MainActivity extends Activity {
             slp.leftMargin = Ui.dp(this, 18);
             row.addView(sum, slp);
 
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
-            rlp.topMargin = Ui.dp(this, 10);
-            modePickBox.addView(row, rlp);
+            // 展开箭头：收起 ▸ / 展开 ▾。没有它家长不知道这一行点开还有东西
+            TextView arrow = Ui.label(this, "▸", 20, Ui.DIM);
+            arrow.setGravity(Gravity.END);
+            LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(Ui.dp(this, 28), -2);
+            alp.leftMargin = Ui.dp(this, 16);
+            row.addView(arrow, alp);
+
+            // 展开区：缩进一层，视觉上明确「这些设置属于上面那一条方式」
+            LinearLayout body = new LinearLayout(this);
+            body.setOrientation(LinearLayout.VERTICAL);
+            body.setPadding(Ui.dp(this, 26), 0, 0, 0);
+            body.setVisibility(View.GONE);
+
+            group.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            group.addView(body, new LinearLayout.LayoutParams(-1, -2));
+
+            LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(-1, -2);
+            glp.topMargin = Ui.dp(this, 10);
+            modePickBox.addView(group, glp);
 
             row.setOnClickListener(v -> {
                 settingsFocus = v;
@@ -268,46 +329,43 @@ public class MainActivity extends Activity {
             modeBullets.add(bullet);
             modeNames.add(name);
             modeSummaries.add(sum);
+            modeArrows.add(arrow);
+            modeHeaders.add(row);
+            modeBodies.add(body);
         }
 
-        // 答题积累专属说明：余额跨会话保留，家长需要一处能看到「现在攒了多少、
-        // 门槛是多少、答一题加多少」。只在选中该方式时显示，文本由 refresh() 按当前值填。
-        modeBankNote = Ui.label(this, "", 19, Ui.TEXT);
-        modeBankNote.setBackgroundResource(R.drawable.opt_bg);
-        modeBankNote.setPadding(Ui.dp(this, 26), Ui.dp(this, 18), Ui.dp(this, 26), Ui.dp(this, 18));
-        modeBankNote.setVisibility(View.GONE);
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-1, -2);
-        nlp.topMargin = Ui.dp(this, 14);
-        content.addView(modeBankNote, nlp);
-
-        modeSectionLabel = Ui.label(this, "", 18, Ui.DIM);
-        modeSectionLabel.setVisibility(View.GONE);
-        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-1, -2);
-        mlp.topMargin = Ui.dp(this, 22);
-        content.addView(modeSectionLabel, mlp);
-
+        // 答题关没有参数，展开区只放这段说明（它本身就在答题关那一组的展开区里）
         modeOffNote = Ui.label(this,
                 "答题关：不再出题，也不扣观看时长；看电视时间与休息规则照旧生效。\n"
                         + "首页大字显示「距休息」的倒计时；设了「不休息」就改成「本次已看」。",
                 19, Ui.TEXT);
         modeOffNote.setBackgroundResource(R.drawable.opt_bg);
         modeOffNote.setPadding(Ui.dp(this, 26), Ui.dp(this, 18), Ui.dp(this, 26), Ui.dp(this, 18));
-        modeOffNote.setVisibility(View.GONE);
-        LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(-1, -2);
-        olp.topMargin = Ui.dp(this, 14);
-        content.addView(modeOffNote, olp);
+        modeBodies.get(modeIndex(GateRules.MODE_OFF))
+                .addView(modeOffNote, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    /** 点某一条方式：已经是这个状态就不重复写盘，避免无谓的 commit + 重排。 */
+    /** modeIds 里的下标。找不到返回 0（宁可显示第一组，也不要 NPE）。 */
+    private int modeIndex(int mode) {
+        for (int i = 0; i < modeIds.length; i++) if (modeIds[i] == mode) return i;
+        return 0;
+    }
+
+    /**
+     * 点标题行：没用过的方式 → 切换并展开；已经在用的 → 切换展开/收起（不动规则）。
+     * 焦点留在标题行上，不往下跳——电视上焦点自己乱走最容易让人按丢。
+     */
     private void onModePicked(int mode) {
         boolean active = mode == GateRules.MODE_OFF
                 ? !prefs.quizOn()
                 : (prefs.quizOn() && prefs.mode() == mode);
-        if (active) {
-            toast("已经是「" + GateRules.modeName(mode) + "」");
+        if (!active) {
+            expandedMode = mode;
+            applyModeChoice(mode);
             return;
         }
-        applyModeChoice(mode);
+        expandedMode = (expandedMode == mode) ? FOLD_NONE : mode;
+        applyRows(true);
     }
 
     /**
@@ -579,12 +637,12 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 全局设置与模式配置共用同一个设置页容器：按页面类型切换行的可见性。
+     * 全局设置与模式配置共用同一个设置页容器：按页面类型切换行的可见性，并按分组折叠。
      * 行本身不删——Prefs key 不变，切模式时旧值还留着，切回来原样显示。
      */
     private void applyRows(boolean modeConfig) {
         int mode = prefs.mode();
-        // 答题关 = 不出题（Prefs.quizOn == false），此时一条参数都不显示，只留一段说明。
+        // 答题关 = 不出题（Prefs.quizOn == false），此时一条参数都不显示。
         boolean off = modeConfig && !prefs.quizOn();
         boolean params = modeConfig && !off;
         boolean global = !modeConfig;
@@ -593,9 +651,15 @@ public class MainActivity extends Activity {
         row(valueFixedNeed, params && GateRules.usesFixedNeed(mode));
         row(valueFirstNeed, params && GateRules.usesLadder(mode));
         row(valueStepAdd, params && GateRules.usesLadder(mode));
-        row(valuePer, params && GateRules.usesBankParams(mode));
-        row(valueMinBank, params && GateRules.usesBankParams(mode));
-        row(valueCarryOver, params && GateRules.usesBankParams(mode));
+        // 1.7.1：秒级积分参数只在「答题积累」方式下出现和生效，其余方式恢复 1.7.0 原样
+        // （延时/连对/解锁走「本次时长 + 答对延长」，没有余额概念，看不到这些行）。
+        // 设置页也不重复显示，避免两页同一选项让人分不清改的是哪一处。
+        boolean bankMode = params && GateRules.usesBankParams(mode);
+        row(valuePer, bankMode);
+        row(valueWrongSec, bankMode);
+        row(valueMinBank, bankMode);
+        row(valueCarryOver, bankMode);
+        row(valueClearBalance, bankMode);
         // 题目年级与「答题暂停播放」是全局项（年级是孩子属性，暂停播放对所有方式都适用），
         // 所以留在设置页，不随模式显隐。
         row(valueGrade, global);
@@ -607,23 +671,59 @@ public class MainActivity extends Activity {
         row(valuePin, global);
         row(valueRecovery, global);
         row(valueGuard, global);
+        row(valueHideIcon, global);
         row(valueVersion, global);
         row(valueLog, global);
         if (modeIntro != null) modeIntro.setVisibility(modeConfig ? View.VISIBLE : View.GONE);
         if (modePickBox != null) modePickBox.setVisibility(modeConfig ? View.VISIBLE : View.GONE);
-        if (modeSectionLabel != null) {
-            modeSectionLabel.setVisibility(params ? View.VISIBLE : View.GONE);
-            modeSectionLabel.setText(GateRules.modeName(mode) + " · 设置");
-        }
         if (modeBankNote != null) {
-            modeBankNote.setVisibility(params && mode == GateRules.MODE_BANK
-                    ? View.VISIBLE : View.GONE);
+            // 积分卡只在「答题积累」方式显示，跟着积分参数一起收窄。
+            modeBankNote.setVisibility(bankMode ? View.VISIBLE : View.GONE);
         }
-        if (modeOffNote != null) modeOffNote.setVisibility(off ? View.VISIBLE : View.GONE);
+        applyModeFold(modeConfig);
         settingsTitle.setText(modeConfig ? "答题方式" : "设置");
-        firstRow = modeConfig
-                ? (View) (modePickBox != null ? modePickBox.getChildAt(0) : null)
-                : (View) valueWindow.getParent();
+        // 焦点先落在「正在用的那一种」的标题行上：进页面第一眼就看见自己现在的规则
+        firstRow = modeConfig ? modeHeaders.get(headerIndex()) : (View) valueWindow.getParent();
+    }
+
+    /**
+     * 手风琴的开合：展开的那一组显示展开区，其余收起；参数容器搬进当前展开区的下面。
+     * <p>展开的那一种必须永远是「正在用的那一种」——切换方式由 applyModeChoice 写盘后
+     * 再调用这里重排，两者不会错位，参数行就不会被挂到别的标题下面。
+     */
+    private void applyModeFold(boolean modeConfig) {
+        int vis = prefs.quizOn() ? prefs.mode() : GateRules.MODE_OFF;
+        // 页面里的展开态和实际生效的方式不一致（比如服务那边回了答题关），以实际为准
+        if (modeConfig && expandedMode != FOLD_NONE && expandedMode != vis) expandedMode = vis;
+
+        for (int i = 0; i < modeIds.length; i++) {
+            int m = modeIds[i];
+            boolean open = modeConfig && expandedMode == m;
+            LinearLayout body = modeBodies.get(i);
+            body.setVisibility(open ? View.VISIBLE : View.GONE);
+            TextView arrow = modeArrows.get(i);
+            arrow.setText(open ? "▾" : "▸");
+            arrow.setTextColor(open ? Ui.ACCENT : Ui.DIM);
+            if (open && m != GateRules.MODE_OFF) mountParams(body);
+        }
+    }
+
+    /** 把唯一的参数容器搬到这一组的展开区里（同父就什么都不做）。 */
+    private void mountParams(LinearLayout body) {
+        if (paramsBox == null || body == null) return;
+        if (paramsBox.getParent() == body) return;
+        if (paramsBox.getParent() instanceof ViewGroup) {
+            ((ViewGroup) paramsBox.getParent()).removeView(paramsBox);
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = Ui.dp(this, 10);
+        body.addView(paramsBox, lp);
+    }
+
+    /** 默认焦点该落在第几组的标题上：展开着就用它，全收起就用第一组。 */
+    private int headerIndex() {
+        if (expandedMode == FOLD_NONE) return 0;
+        return modeIndex(expandedMode);
     }
 
     private static void row(TextView value, boolean show) {
@@ -632,13 +732,15 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * 从首页「答题方式」进入。一页式：5 条单选在上，下面只显示选中那一种方式的参数，
-     * 答题关时整块参数换成一段说明；选中即生效，不用回设置页再找。
+     * 从首页「答题方式」进入。一屏手风琴：5 组标题，默认展开正在用的那一种，
+     * 点开即生效、点回去收起，参数就在对应方式下面，不用回设置页再找。
      */
     private void showModeConfig() {
         showingSettings = true;
         showingModeConfig = true;
         settingsFocus = null;
+        // 进页面默认展开当前生效的方式（答题关时展开「答题关」那一段说明）
+        expandedMode = prefs.quizOn() ? prefs.mode() : GateRules.MODE_OFF;
         homeRoot.setVisibility(View.GONE);
         contentScroll.setVisibility(View.VISIBLE);
         contentScroll.scrollTo(0, 0);
@@ -842,6 +944,12 @@ public class MainActivity extends Activity {
         guardBody.addView(authLine("通知使用权", notif, notif ? null
                 : "adb shell cmd notification allow_listener " + getPackageName() + "/" + getPackageName() + ".NotifProbe"));
         guardBody.addView(authLine("守护服务", needGuard ? alive : true, null));
+        // 1.7.1：图标被隐藏时给家长一条明确的自检信息，避免误以为应用被卸载了
+        boolean iconHidden = LauncherIcon.hidden(this);
+        TextView iconLine = Ui.label(this, iconHidden
+                ? "桌面图标：已隐藏 · 从通知栏进入本软件" : "桌面图标：显示中",
+                19, iconHidden ? Ui.BAD : Ui.ACCENT);
+        guardBody.addView(iconLine);
 
         // 卸载留痕：只有真的卸过才摆出来。没痕迹 = 什么都不显示，
         // 「未启用」这种需要 adb 才能处理的提示不再打扰家长（可选功能，装机时配）。
@@ -924,7 +1032,17 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 全局设置行：直接铺在设置页上。 */
     private TextView addRow(String label, Runnable action) {
+        return addRow(content, label, action);
+    }
+
+    /** 答题方式的参数行：进 paramsBox，展开哪组就出现在哪组下面。 */
+    private TextView addParam(String label, Runnable action) {
+        return addRow(paramsBox, label, action);
+    }
+
+    private TextView addRow(LinearLayout parent, String label, Runnable action) {
         LinearLayout row = Ui.row(this);
         row.setBackgroundResource(R.drawable.opt_bg);
         row.setFocusable(true);
@@ -938,8 +1056,8 @@ public class MainActivity extends Activity {
         row.addView(v, new LinearLayout.LayoutParams(-2, -2));
 
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
-        rlp.topMargin = Ui.dp(this, 14);
-        content.addView(row, rlp);
+        rlp.topMargin = Ui.dp(this, 10);
+        parent.addView(row, rlp);
 
         row.setOnClickListener(x -> {
             settingsFocus = row;
@@ -1052,13 +1170,32 @@ public class MainActivity extends Activity {
                 this::hideOptionPanel));
     }
 
+    /** 答对加时间：秒为单位，预设 30 秒～5 分钟，自定义 1～3600 秒。 */
     private void openPerAnswerPanel() {
-        String[] labels = {"1", "2", "3", "5", "10"};
-        int[] vals = {1, 2, 3, 5, 10};
-        mountOption(new OptionPanel(this, "每答对一题攒多少分钟", labels, vals, prefs.perAnswerMin(),
-                "分钟", 1, 60,
-                v -> { prefs.setPerAnswerMin(v); hideOptionPanel(); refresh(); toast("每题攒：" + v + " 分钟"); },
-                this::hideOptionPanel));
+        String[] labels = {"30 秒", "1 分钟", "1 分 30 秒", "2 分钟", "5 分钟"};
+        int[] vals = {30, 60, 90, 120, 300};
+        mountOption(new OptionPanel(this, "答对一题加多少时间",
+                "答题加时间、锁屏答题共用这条规则；可选预设或自定义到秒。",
+                labels, vals, prefs.perAnswerSec(), "秒", 1, 3600,
+                v -> {
+                    prefs.setPerAnswerSec(v);
+                    hideOptionPanel(); refresh();
+                    toast("答对 +" + GateRules.secText(v));
+                }, this::hideOptionPanel));
+    }
+
+    /** 答错减时间：0 = 不扣（沿用旧行为），预设从 10 秒起，自定义 1～3600 秒。 */
+    private void openWrongSecPanel() {
+        String[] labels = {"不扣", "10 秒", "30 秒", "1 分钟", "2 分钟"};
+        int[] vals = {0, 10, 30, 60, 120};
+        mountOption(new OptionPanel(this, "答错一题减多少时间",
+                "从累计积分里扣，最低到 0 不会变负；答错的冷却时间照旧。",
+                labels, vals, prefs.perWrongSec(), "秒", 1, 3600,
+                v -> {
+                    prefs.setPerWrongSec(v);
+                    hideOptionPanel(); refresh();
+                    toast("答错 −" + GateRules.secText(v));
+                }, this::hideOptionPanel));
     }
 
     private void openMinBankPanel() {
@@ -1229,6 +1366,55 @@ public class MainActivity extends Activity {
         toast("余额跨天：" + (v ? "保留" : "清零"));
     }
 
+    /**
+     * 清空累计积分：跟「结束会话」同级，必须家长口令二次确认。
+     * 运行中交给服务处理，让它同步 remaining 并立刻锁定；停止状态直接落盘。
+     */
+    private void promptClearBalance() {
+        if (!prefs.hasPin()) {
+            toast("请先设置家长口令");
+            promptSetPin();
+            return;
+        }
+        long bal = prefs.balanceMs();
+        if (bal <= 0L) { toast("当前没有累计积分"); return; }
+        String sub = "当前已攒 " + Core.fmt(bal) + "。清空后积分归零，"
+                + "正在观看会立刻锁定，需重新答题才能看；此操作不可撤销。";
+        promptPinConfirm("清空累计积分", sub, () -> {
+            if (prefs.gateOn() && prefs.phase() != Prefs.IDLE) {
+                startService(new Intent(this, GateService.class)
+                        .setAction(GateService.ACTION_CLEAR_BALANCE));
+            } else {
+                prefs.saveRuleState(prefs.streak(), prefs.wrongToday(), prefs.unlockToday(),
+                        prefs.cooldownUntil(), 0L, 0L, 0L, prefs.ruleDayKey());
+            }
+            refresh();
+            toast("累计积分已清空");
+        });
+    }
+
+    /**
+     * 1.7.1「隐藏图标」：只存偏好并立刻对齐一次。守护没启动时图标不摘，
+     * 所以孩子在那之前仍能从桌面打开软件；启动后由 GateService 负责隐藏。
+     */
+    private void toggleHideIcon() {
+        boolean v = !prefs.hideIcon();
+        prefs.setHideIcon(v);
+        LauncherIcon.sync(this);
+        refresh();
+        if (!v) {
+            toast("隐藏图标已关闭：桌面图标保持显示");
+        } else if (LauncherIcon.hidden(this)) {
+            toast("已隐藏桌面图标：请从通知栏进入本软件");
+        } else if (!LauncherIcon.notifListenerOn(this)) {
+            toast("通知使用权未开，图标暂不隐藏；先去「守护状态」补授权");
+        } else if (prefs.gateOn() && prefs.phase() != Prefs.IDLE && !prefs.safeMode()) {
+            toast("当前桌面未允许隐藏图标；守护照常运行");
+        } else {
+            toast("已开启：启动软件后图标隐藏，之后从通知栏进入");
+        }
+    }
+
     /** 年级三步：学段 → 年级 → 科目（语文 / 数学 / 英语，可多选）。 */
     private void openStagePanel() {
         BankStats st = stats();
@@ -1339,6 +1525,8 @@ public class MainActivity extends Activity {
 
     private void doDisableGate() {
         App.uiUnlocked = false;
+        // 桌面上先把入口还回来：服务那边的 ACTION_DISABLE 也会恢复，这里只是不让它慢半拍
+        LauncherIcon.setHidden(this, false);
         startService(new Intent(this, GateService.class).setAction(GateService.ACTION_DISABLE));
         toast("软件已停止，不再锁屏");
         refresh();
@@ -1526,6 +1714,7 @@ public class MainActivity extends Activity {
         promptPinConfirm("结束本次会话", "输入 6 位家长口令才能结束计时", () -> {
             startService(new Intent(this, GateService.class).setAction(GateService.ACTION_EXIT));
             prefs.resetSession();
+            LauncherIcon.setHidden(this, false);
             refresh();
             toast("会话已结束");
         });
@@ -1886,13 +2075,18 @@ public class MainActivity extends Activity {
         valueFixedNeed.setText(prefs.fixedNeed() + " 题");
         valueFirstNeed.setText(prefs.firstNeed() + " 题");
         valueStepAdd.setText("+ " + prefs.stepAdd() + " 题");
-        valuePer.setText(prefs.perAnswerMin() + " 分钟/题");
+        valuePer.setText("+ " + GateRules.secText(prefs.perAnswerSec()));
+        valueWrongSec.setText("− " + GateRules.secText(prefs.perWrongSec()));
         valueMinBank.setText("满 " + prefs.minBankMin() + " 分钟");
+        valueClearBalance.setText(prefs.balanceMs() > 0
+                ? "已攒 " + Core.fmt(prefs.balanceMs()) + " · 点击清空" : "当前 0");
+        valueClearBalance.setTextColor(prefs.balanceMs() > 0 ? Ui.BAD : Ui.DIM);
         if (modeBankNote != null) {
-            modeBankNote.setText("当前已攒 " + Core.fmt(prefs.balanceMs()) + "；余额满 "
-                    + prefs.minBankMin() + " 分钟才能开始看。\n"
-                    + "不到门槛会先出题，答对一题 +" + prefs.perAnswerMin()
-                    + " 分钟，攒够才放行；余额不会清零，下次启动接着用。");
+            modeBankNote.setText("当前已攒 " + Core.fmt(prefs.balanceMs())
+                    + " · 答对 +" + GateRules.secText(prefs.perAnswerSec())
+                    + " · 答错 −" + GateRules.secText(prefs.perWrongSec()) + "\n"
+                    + "答题积累模式下余额满 " + prefs.minBankMin()
+                    + " 分钟才能开始看；积分不会自动清零，下次启动接着用。");
         }
         valueWindow.setText(windowText(prefs.windowStart(), prefs.windowEnd()));
         valueRest.setText(restText());
@@ -1906,6 +2100,12 @@ public class MainActivity extends Activity {
         // 只存哈希：应用里看不到已生成的码，想再看只能重新生成（旧码立即作废）
         valueRecovery.setText(!prefs.hasRecoveryCode() ? "未生成"
                 : (prefs.recoverySaved() ? "已保存" : "待拍照"));
+        if (valueHideIcon != null) {
+            valueHideIcon.setText(prefs.hideIcon() ? "开启" : "关闭");
+            // 守护中被隐藏时给家长一句提醒，免得找不到入口以为是应用没了
+            valueHideIcon.setTextColor(prefs.hideIcon() && LauncherIcon.hidden(this)
+                    ? Ui.BAD : Ui.ACCENT);
+        }
         valueVersion.setText(versionText());
         if (valueLog != null) {
             valueLog.setText("查看 ›");
@@ -2097,12 +2297,15 @@ public class MainActivity extends Activity {
                     ? Math.max(0L, prefs.watchLimitMin() * 60_000L - prefs.watchMs())
                     : prefs.watchMs());
         } else if (App.uiVisible && p == Prefs.RUNNING) {
-            // 在软件自己的页面里不扣时（服务端同步跳过累加），数字不动要说明原因，
-            // 否则家长会以为计时坏了。切回电视这一行立刻变回「计时中」。
-            phase = "计时暂停 · 正在使用本软件";
+            // 在软件自己的页面里不扣时（服务端同步跳过累加），数字不动。原来的
+            // 「计时暂停 · 正在使用本软件」家长看不懂，改成直接说这串数字是什么：
+            // 「距离下次锁屏时间」。本页面不计时这点由首页底部那行提示负责说明。
+            phase = "距离下次锁屏时间";
             big = Core.fmt(prefs.remainingMs());
         } else {
-            phase = "计时中";
+            // 和「在本页面」那一支用同一句话，家长不用猜「计时中」计的是哪个时。
+            // 这一支的读数是逐秒往下走的（只有回电视才累加）。
+            phase = "距离下次锁屏时间";
             big = Core.fmt(prefs.remainingMs());
         }
         if (homePhase != null) homePhase.setText(phase);
@@ -2300,6 +2503,7 @@ public class MainActivity extends Activity {
                 if (prefs.phase() != Prefs.IDLE) {
                     startService(new Intent(this, GateService.class).setAction(GateService.ACTION_EXIT));
                     prefs.resetSession();
+                    LauncherIcon.setHidden(this, false);
                 }
                 App.uiUnlocked = true;
                 hidePinOverlay();

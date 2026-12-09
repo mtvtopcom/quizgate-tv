@@ -109,9 +109,14 @@ public final class GateRules {
         return 30_000L;
     }
 
-    /** 答错是否进入冷却：单题门槛模式沿用旧行为（只换题，不罚等）。 */
+    /**
+     * 答错是否进入冷却，走 5/10/20/30 秒阶梯。
+     * <p>延时 / 连对 / 解锁三种答错都罚等：延时的门槛虽是单题（答对 1 题就放行），
+     * 但答错仍要等，避免孩子连蒙直到蒙对。**答题积累不冷却**——它答错走的是扣积分，
+     * 再叠一层罚等等于双重惩罚，且那里罚等的落盘字段与上面积分规则共用。
+     */
     public static boolean cooldownApplies(int mode) {
-        return threshold(mode) != TH_SINGLE;
+        return mode == MODE_DELAY || mode == MODE_STREAK || mode == MODE_UNLOCK;
     }
 
     /**
@@ -157,6 +162,33 @@ public final class GateRules {
                                    int streak, int need) {
         if (payout(mode) == PAYOUT_BANK) return balanceMs >= Math.max(0L, minBalanceMs);
         return streak >= need;
+    }
+
+    /**
+     * 答题加时间 / 答题减时间（1.7.1）：按秒加减积分，结果永不为负。
+     * <p>故意放在规则层而不是塞进 GateService：扣分封底、秒→毫秒换算这些边界
+     * 可以在桌面 JVM 单测里覆盖，不用为了验一道算术题去装真机。
+     */
+    public static long addSec(long balanceMs, int sec) {
+        return Math.max(0L, balanceMs + Math.max(0, sec) * 1000L);
+    }
+
+    /** 答错扣分：扣到 0 为止，不产生负余额。 */
+    public static long subSec(long balanceMs, int sec) {
+        return Math.max(0L, balanceMs - Math.max(0, sec) * 1000L);
+    }
+
+    /** 上限钳制：答题加时间的积分池封顶。 */
+    public static long capBank(long balanceMs) {
+        return Math.min(BANK_MAX_MIN * 60_000L, Math.max(0L, balanceMs));
+    }
+
+    /** 秒数文案：30 秒 / 1 分 30 秒 / 5 分钟。 */
+    public static String secText(int sec) {
+        if (sec <= 0) return "0 秒";
+        if (sec < 60) return sec + " 秒";
+        int m = sec / 60, s = sec % 60;
+        return s == 0 ? m + " 分钟" : m + " 分 " + s + " 秒";
     }
 
     /** 进度文案，遮罩顶部一行直接显示。 */

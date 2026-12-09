@@ -63,8 +63,12 @@ public final class GateRulesTest {
         eq("cooldown 3", 20000L, GateRules.cooldownMs(3));
         eq("cooldown 4", 30000L, GateRules.cooldownMs(4));
         eq("cooldown 9", 30000L, GateRules.cooldownMs(9));
-        yes("no cooldown on delay", !GateRules.cooldownApplies(GateRules.MODE_DELAY));
+        yes("cooldown on delay", GateRules.cooldownApplies(GateRules.MODE_DELAY));
         yes("cooldown on streak", GateRules.cooldownApplies(GateRules.MODE_STREAK));
+        yes("cooldown on unlock", GateRules.cooldownApplies(GateRules.MODE_UNLOCK));
+        yes("no cooldown on bank (deducts balance instead)",
+                !GateRules.cooldownApplies(GateRules.MODE_BANK));
+        yes("no cooldown on off", !GateRules.cooldownApplies(GateRules.MODE_OFF));
 
         yes("window full day", GateRules.inWindow(0, 0, 1440));
         yes("window start", GateRules.inWindow(1080, 1080, 1260));
@@ -95,6 +99,20 @@ public final class GateRulesTest {
         yes("streak locked below", !GateRules.unlocked(GateRules.MODE_STREAK, 0, 0, 1, 2));
         yes("streak unlocked", GateRules.unlocked(GateRules.MODE_STREAK, 0, 0, 2, 2));
         yes("delay one correct", GateRules.unlocked(GateRules.MODE_DELAY, 0, 0, 1, 1));
+
+        // 1.7.1 答题积分：秒级加减、扣分封底 0、上限封顶
+        eq("add 30s", 30_000L, GateRules.addSec(0L, 30));
+        eq("add 90s", 150_000L, GateRules.addSec(60_000L, 90));
+        eq("add negative sec ignored", 60_000L, GateRules.addSec(60_000L, -5));
+        eq("sub 10s", 50_000L, GateRules.subSec(60_000L, 10));
+        eq("sub floor zero", 0L, GateRules.subSec(10_000L, 90));
+        eq("sub from zero", 0L, GateRules.subSec(0L, 60));
+        eq("cap bank", 120 * 60_000L, GateRules.capBank(200 * 60_000L));
+        eq("cap bank untouched", 45_000L, GateRules.capBank(45_000L));
+        eq("sec text short", 0L, "30 秒".equals(GateRules.secText(30)) ? 0L : 1L);
+        eq("sec text mixed", 0L, "1 分 30 秒".equals(GateRules.secText(90)) ? 0L : 1L);
+        eq("sec text minute", 0L, "5 分钟".equals(GateRules.secText(300)) ? 0L : 1L);
+        eq("sec text zero", 0L, "0 秒".equals(GateRules.secText(0)) ? 0L : 1L);
 
         System.out.println("GateRulesTest: " + passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);

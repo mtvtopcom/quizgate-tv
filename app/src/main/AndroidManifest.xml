@@ -41,17 +41,30 @@
         android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
+        <!-- 1.7.1：「隐藏图标」要能只摘桌面入口、不杀进程也不影响通知/服务回首页。
+             启动过滤器必须从 activity 挪到 activity-alias 上——禁用 alias 只会隐藏桌面图标，
+             MainActivity 本身仍可用显式 Intent 拉起（通知栏 PendingIntent 和遮罩输对口令都走这条路）。
+             两个坑：alias 必须声明在 targetActivity 之后；target 必须 exported=true。 -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:screenOrientation="landscape"
-            android:configChanges="orientation|screenSize|keyboardHidden|navigation">
+            android:configChanges="orientation|screenSize|keyboardHidden|navigation" />
+
+        <activity-alias
+            android:name=".LauncherEntry"
+            android:targetActivity=".MainActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:label="答题续时"
+            android:icon="@drawable/ic_launcher_v3"
+            android:banner="@drawable/banner_v3">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
 
         <service
             android:name=".GateService"

@@ -11,8 +11,17 @@ public class BootReceiver extends BroadcastReceiver {
     public void onReceive(Context c, Intent intent) {
         Prefs p = new Prefs(c);
         // 熔断期间绝不拉起服务：否则「开机 → 崩 → 重启 → 崩」这个循环会一直在后台闪
-        if (p.safeMode()) return;
-        if (p.phase() == Prefs.IDLE) return;
+        if (p.safeMode()) {
+            LauncherIcon.setHidden(c, false);
+            return;
+        }
+        if (p.phase() == Prefs.IDLE) {
+            // 会话已结束/未开始：组件状态可能被上一次守护留在「禁用」，这里补回来
+            LauncherIcon.setHidden(c, false);
+            return;
+        }
+        // 覆盖升级/开机后按当前偏好 + 会话快照对齐一次（服务起来后还会再对齐）
+        LauncherIcon.sync(c);
         Intent s = new Intent(c, GateService.class).setAction(GateService.ACTION_RESTORE);
         try {
             if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(s);
