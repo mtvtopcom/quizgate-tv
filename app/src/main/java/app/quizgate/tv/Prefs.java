@@ -251,6 +251,20 @@ public final class Prefs {
         sp.edit().putString("activeBankId", id == null || id.isEmpty() ? "builtin" : id).commit();
     }
 
+    /**
+     * 1.7.2：上次下载的升级包是「签名对不上」的那个版本号（"" = 没有）。
+     * <p>为什么要落盘：那个包已经存在「下载」目录里，进程重启后
+     * {@code findDownloaded} 会把它翻出来当「已下载、可安装」，家长一点「立即安装」
+     * 就吃一次系统拒绝，然后回到同一页再撞一次——落一个标记才能把这条路掰回说明页。
+     */
+    public String updateMismatchVer() {
+        return sp.getString("updateMismatchVer", "");
+    }
+
+    public void setUpdateMismatchVer(String ver) {
+        sp.edit().putString("updateMismatchVer", ver == null ? "" : ver).commit();
+    }
+
     /** 用户题库缺当前年级题目、回退默认题库时，同一题库只提示一次。 */
     public boolean fallbackNoticed(String bankId) {
         return sp.getBoolean("fb_" + bankId, false);

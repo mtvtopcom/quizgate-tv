@@ -3,6 +3,9 @@
 # 第三方 jar 放 libs/（目前只有 ZXing core，用于生成二维码），javac 与 d8 会自动带上。
 # 用法：./build.sh          调试包（debug 签名 + --debug-mode，可用 run-as 调试）
 #       ./build.sh release  发布包（release 签名，不带 debuggable）
+#       ./build.sh legacy   换钥匙包：用**旧调试密钥**签名，其余与 release 完全一致
+#                           （1.7.2 起加。现场有电视装的是 0.x 时代 debug 密钥签的老包，
+#                            跨签名装不上正式包，用旧钥重签一份即可覆盖安装、不丢数据）
 #
 # 在线升级的源地址默认就是生产目录；要换源或做离线包用环境变量覆盖：
 #   QUIZGATE_UPGRADE_BASE=https://example.com/quizgate/ ./build.sh release
@@ -13,8 +16,8 @@ cd "$(dirname "$0")"
 MODE="${1:-debug}"
 # 版本号默认值随发布走；做真机升级验证时用环境变量临时覆盖，
 # 免得为了「造一个更新包」去改仓库里的版本号。
-VERSION_NAME="${QUIZGATE_VERSION_NAME:-1.7.1}"
-VERSION_CODE="${QUIZGATE_VERSION_CODE:-10701}"
+VERSION_NAME="${QUIZGATE_VERSION_NAME:-1.7.2}"
+VERSION_CODE="${QUIZGATE_VERSION_CODE:-10702}"
 
 # 升级源：默认就是生产目录（发版后用户能自动收到更新）。
 # 想完全离线：QUIZGATE_UPGRADE_BASE= ./build.sh ...
@@ -23,7 +26,7 @@ DEFAULT_BASE="https://7789.cn/y/quizgate-tv/"
 BASE="${QUIZGATE_UPGRADE_BASE-$DEFAULT_BASE}"
 if [ -n "$BASE" ]; then
   case "$BASE" in */) ;; *) BASE="$BASE/" ;; esac
-  if [ "$MODE" = "release" ] && [ "${BASE%%:*}" = "http" ]; then
+  if [ "$MODE" != "debug" ] && [ "${BASE%%:*}" = "http" ]; then
     echo "发布包的升级源必须是 https（当前：$BASE）"; exit 1
   fi
 fi
@@ -40,6 +43,18 @@ if [ "$MODE" = "release" ]; then
   KS_PASS="$(cat keystore/release.pass)"
   EXTRA_LINK_FLAGS=""
   APK_NAME="quizgate-${VERSION_NAME}.apk"
+elif [ "$MODE" = "legacy" ]; then
+  # 只换钥匙，行为与 release 一致：不带 --debug-mode（否则对方机器可被 adb 任意调试），
+  # 升级源等配置全部沿用 release 那套。
+  KS="keystore/debug.keystore"
+  KS_ALIAS="androiddebugkey"
+  KS_PASS="android"
+  EXTRA_LINK_FLAGS=""
+  APK_NAME="quizgate-${VERSION_NAME}-legacykey.apk"
+  if [ ! -f "$KS" ]; then
+    echo "缺少旧调试密钥: $KS —— 没有它签出来的包，与对方机器上的旧版签名仍然对不上"
+    exit 1
+  fi
 else
   KS="keystore/debug.keystore"
   KS_ALIAS="androiddebugkey"
@@ -141,6 +156,10 @@ cp "$OUT/base.apk" "$OUT/unsigned.apk"
 "$BT/zipalign" -f 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 
 echo "[6/6] sign ($KS_ALIAS)"
+# 只出 v2+v3，故意不加 v1：2026-12-09 在 Android 8.1（API 27）模拟电视上实测，
+# v2-only 的包用 PackageManager.GET_SIGNATURES 照样读得出证书，升级校验正常通过
+# （update_inspect ok）。所以「低版本 Android 读不到 v2 签名」这个假设是错的，
+# 别再加 v1 —— apksigner 在 zipalign 之后也不会真的去签 v1（实测 verify 仍报 false）。
 "$BT/apksigner" sign --ks "$KS" --ks-key-alias "$KS_ALIAS" \
   --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" \
   --out "$OUT/$APK_NAME" "$OUT/aligned.apk"

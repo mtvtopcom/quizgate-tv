@@ -72,9 +72,15 @@ jobs:
           fi
           echo "OK: 四处，全部在 Updater.java 与 BankDownloader.java，且都只连升级源"
 
+      # 这里的 apk 是 debug 签名，而且 keystore/ 已被 .gitignore 排除，CI 每次会
+      # **临时生成一把一次性密钥**（每次 run 都不同，跑完随 runner 销毁）。
+      # 于是它打出来的包一旦被谁装了，就永远覆盖升级不上去（签名对不上、私钥也没了）。
+      # 2026-12-09 真机复现过这个事故：有人从 Actions 下载了 quizgate-1.7.0-debug.apk，
+      # 之后每次升级都报「更新包的签名和电视上已装的版本不一致」。
+      # 所以 artifact 名字写成警告，别让人误以为是可安装的发布包。
       - uses: actions/upload-artifact@v4
         with:
-          name: apk
+          name: build-check-only-DO-NOT-INSTALL-use-Release
           path: build/*.apk
 
   dco:

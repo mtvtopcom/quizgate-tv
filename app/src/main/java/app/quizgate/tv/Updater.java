@@ -270,9 +270,24 @@ public final class Updater {
 
     /** 已下载待安装的包。进程内静态：升级页被回收重建后仍能显示「已下载完成」。 */
     private static Saved staged;
+    /**
+     * 1.7.2：进程内记住「上次下载下来的包签名对不上」。
+     * 家长点「以后再说」再重新点版本行时，直接回到那个说明页，
+     * 而不是让他去点「立即安装」再吃一次系统冲突。
+     */
+    private static Saved mismatch;
 
     /** 当前是否已经有下载好的包等着装。 */
     static Saved staged() { return staged; }
+
+    /** 上次下载的包是不是签名对不上（对得上返回 null）。 */
+    static Saved mismatch() { return mismatch; }
+
+    /** 进程重启后，仍然记得「这个版本下载下来的包签名对不上」。 */
+    static boolean rememberedMismatch(Context c, String versionName) {
+        if (versionName == null) return false;
+        return versionName.equals(new Prefs(c).updateMismatchVer());
+    }
 
     static void adopt(Saved s) { staged = s; }
 
@@ -284,6 +299,8 @@ public final class Updater {
         if (status == PackageInstaller.STATUS_SUCCESS) {
             clearCache(c);
             staged = null;
+            mismatch = null;
+            new Prefs(c).setUpdateMismatchVer("");
         }
         if (d == null) return;
         if (status == PackageInstaller.STATUS_SUCCESS) {
@@ -308,7 +325,15 @@ public final class Updater {
     }
 
     /** 第一步（下载落盘）的回调。saved 非空表示安装包已经在硬盘上了。 */
-    public interface StageCb { void on(boolean ok, String msg, Saved saved); }
+    public interface StageCb {
+        void on(boolean ok, String msg, Saved saved);
+
+        /**
+         * 1.7.2：包能装但签名与已装版本不一致。包**已经留在「下载」目录**，
+         * 交给界面去问家长「要不要卸载旧版换装」——这条路不可逆，必须家长自己点头。
+         */
+        default void onSignatureMismatch(Saved saved, String msg) { on(false, msg, saved); }
+    }
 
     /**
      * 第一步：<b>下载 → 校验 → 存进「下载」目录</b>，全程不弹任何界面。
@@ -325,10 +350,26 @@ public final class Updater {
      */
     public static void stage(final Context ctx, final Result r, final Progress p, final StageCb cb) {
         Thread t = new Thread(() -> {
-            File apk;
+            File apk = null;
             try {
                 apk = download(ctx, r, p);
                 inspect(ctx, apk, r);
+            } catch (SignatureMismatch sm) {
+                // 包本身是好的，只是换了一把钥匙。**不能删**：家长选择强制换装时还要用它。
+                Log.w(TAG, "update_signature_mismatch");
+                if (apk == null || !apk.exists()) {
+                    post(() -> cb.on(false, "签名不一致，且安装包已不存在，请重试", null));
+                    return;
+                }
+                try {
+                    Saved saved = saveToDownloads(ctx, apk, "quizgate-" + r.versionName + ".apk");
+                    mismatch = saved;
+                    new Prefs(ctx).setUpdateMismatchVer(r.versionName);
+                    post(() -> cb.onSignatureMismatch(saved, sm.getMessage()));
+                } catch (Throwable e) {
+                    post(() -> cb.on(false, "签名不一致，且安装包保存失败：" + msg(e), null));
+                }
+                return;
             } catch (Throwable e) {
                 Log.w(TAG, "update_stage_failed: " + e);
                 post(() -> cb.on(false, msg(e), null));
@@ -337,6 +378,8 @@ public final class Updater {
             try {
                 Saved saved = saveToDownloads(ctx, apk, "quizgate-" + r.versionName + ".apk");
                 staged = saved;
+                mismatch = null;
+                new Prefs(ctx).setUpdateMismatchVer("");
                 post(() -> cb.on(true, saved.shown, saved));
             } catch (Throwable e) {
                 Log.w(TAG, "update_save_failed: " + e);
@@ -363,7 +406,13 @@ public final class Updater {
             return;
         }
         File cache = new File(ctx.getCacheDir(), "update.apk");
-        if (cache.exists() && hasInstaller(ctx)) {
+        // Android 8/9 上这里以前永远过不去，两个原因叠在一起：
+        //   ① saveToDownloads 在 API 26–28 拿不到 MediaStore 的 Download URI，s.uri 恒为 null；
+        //   ② hasInstaller() 用 CONFIRM_INSTALL（android.content.pm.action.CONFIRM_INSTALL）判断，
+        //      而那个 action 是 Android 10 才进 PackageInstaller 的，8/9 上必然查不到。
+        // 结果就是：明明能装，却只提示「这台电视没法自己弹出安装页」。
+        // 8/9 直接走 PackageInstaller 会话（这条路 API 21 就有，commit 后系统自己拉确认页）。
+        if (cache.exists() && (Build.VERSION.SDK_INT < 29 || hasInstaller(ctx))) {
             commitSession(ctx, cache, d);
             return;
         }
@@ -399,26 +448,45 @@ public final class Updater {
             throw new IOException("版本对不上：version.json 写 " + r.versionCode
                     + "，安装包实际是 " + vc + "。请让发布方改正后再试");
         }
-        // 签名不一致的后果比"装不上"严重得多：系统会让你先卸载旧版，
-        // 而卸载 = 口令、恢复码、计时设置全丢，守护也没了。所以在这里直接拦死。
-        if (!sameSignature(c, apk)) {
-            apk.delete();
-            throw new IOException("更新包的签名和电视上已装的版本不一致，装不上。\n"
-                    + "强行安装只能先卸载旧版，那样口令和设置都会丢，所以这里不继续。");
+        // 签名分三种情况，不能混着报：
+        //   OK       → 放行
+        //   UNKNOWN  → 包读不出签名（多半是下载不完整），删掉重下，别吓唬家长说签名不一致
+        //   MISMATCH → 真的换了一把钥匙。包留着，交给界面问家长要不要「卸载旧版换装」
+        int sig = signatureState(c, apk);
+        if (sig == SIG_UNKNOWN) {
+            // 读不出来 ≠ 不一致。走到这里 sha256 已经核对过，包是完整的；
+            // 剩下的可能只有「这台电视的系统不让我们解析未安装的 apk」（定制 ROM 上见过，
+            // 读写 /data/app-staging 或解析 16MB 包受限）。以前这里直接判死、还报成
+            // 「签名不一致」，把家长吓去卸载。现在放行，让系统安装器做最终裁决：
+            // 真跨签名它会拒绝安装，那时再走「卸载旧版并安装」。
+            Log.w(TAG, "update_sign_unknown_allow pkg=" + r.versionCode);
+        }
+        if (sig == SIG_MISMATCH) {
+            // 不删包：家长在升级框里选择强制换装时直接用它
+            throw new SignatureMismatch();
         }
         Log.i(TAG, "update_inspect ok pkg=" + pi.packageName + " vc=" + vc);
     }
 
-    /** 已经下载的包，签名是否和当前安装的一致（不一致就绝对不要递出去）。 */
-    private static boolean sameSignature(Context c, File apk) {
+    /** 签名比对结果：一致 / 不一致 / 读不出来。后两者绝不能合并——处理方式完全相反。 */
+    static final int SIG_OK = 0, SIG_MISMATCH = 1, SIG_UNKNOWN = 2;
+
+    private static int signatureState(Context c, File apk) {
         try {
             byte[] mine = certDigest(c, c.getPackageName(), null);
             byte[] theirs = certDigest(c, c.getPackageName(), apk.getAbsolutePath());
-            if (mine == null || theirs == null) return false;
-            return java.util.Arrays.equals(mine, theirs);
+            if (mine == null || theirs == null) return SIG_UNKNOWN;
+            return java.util.Arrays.equals(mine, theirs) ? SIG_OK : SIG_MISMATCH;
         } catch (Throwable t) {
             Log.w(TAG, "update_sign_check_failed: " + t);
-            return false;
+            return SIG_UNKNOWN;
+        }
+    }
+
+    /** 签名与已装版本不一致：包是好的，但系统不允许覆盖安装。 */
+    static final class SignatureMismatch extends IOException {
+        SignatureMismatch() {
+            super("更新包的签名和电视上已装的版本不一致");
         }
     }
 

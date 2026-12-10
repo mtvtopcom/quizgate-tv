@@ -131,6 +131,14 @@ public class MainActivity extends Activity {
     private UpgradeView upgrade;
     /** 检查到的新版本。null = 没有更新（或检查失败，两者处理一样）。 */
     private Updater.Result pendingUpdate;
+    /**
+     * 1.7.2：最近一次检查到的新版本，**「以后再说」不清它**。
+     * 它只负责「设置页当前版本行」的显示与点击入口，和 pendingUpdate（是否要自动弹）分开存：
+     * 关掉自动弹之后家长仍然能自己点版本行升级。
+     */
+    private Updater.Result latest;
+    /** 本机 versionCode，缓存一份：状态卡每秒刷新，别每秒都去问 PackageManager。 */
+    private int myCode;
     private boolean focusInited;
     private String firstPin = null;
 
@@ -139,6 +147,7 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         prefs = new Prefs(this);
         bankStore = new BankStore(this);
+        myCode = Updater.selfVersionCode(this);
         // 必须在 buildContent / showSettings（都会 refresh）之前拿到判定结果
         anchorReport = Anchor.sync(this, prefs);
 
@@ -152,7 +161,8 @@ public class MainActivity extends Activity {
         autoRestore();
         // 首次安装（含卸载重装）：直接进设置页让家长自己设 6 位口令
         if (!prefs.hasPin()) showSettings();
-        checkUpdate();
+        // 冷启动检查一次，有新版照样自动弹（老行为）；进设置页时只刷新版本行，不再打扰
+        checkUpdate(true, false);
     }
 
     // ---------- UI ----------
@@ -220,7 +230,8 @@ public class MainActivity extends Activity {
         // 设置页只留这一个入口。家长按进去能看到每一项的状态与修复命令。
         valueGuard = addRow("守护状态", this::showGuardPanel);
         valueHideIcon = addRow("隐藏图标", this::toggleHideIcon);
-        valueVersion = addRow("当前版本", () -> toast(versionText()));
+        // 1.7.2：这一行同时也是升级入口——有新版时右侧会写「· 最新 X.Y.Z」，点它弹升级框
+        valueVersion = addRow("当前版本", this::onVersionRow);
 
         // 顶部返回按钮删掉后，进设置页的默认焦点落在「看电视时间」上
         firstRow = (View) valueWindow.getParent();
@@ -634,6 +645,9 @@ public class MainActivity extends Activity {
         boolean opened = gate();
         blockFocusBelow();
         if (opened) maybeInitFocus();
+        // 1.7.2：每次进设置页都查一次最新版本，结果只落到「当前版本」那一行，不弹窗打扰。
+        // 家长想升级时自己点那一行——口令还没过时那一行也按不到，顺序天然安全。
+        checkUpdate(false, false);
     }
 
     /**
@@ -770,6 +784,38 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             return "未知";
         }
+    }
+
+    /** 是否已经查到「线上比本机新」的版本。 */
+    private boolean hasNewVersion() {
+        return latest != null && latest.versionCode > myCode;
+    }
+
+    /**
+     * 「当前版本」行右侧的完整文案（1.7.2）。
+     * <p>没有新版只写本机版本；查到新版就把线上版本号缀在后面——
+     * 家长不用点开任何东西，看一眼就知道「我这台还能升到哪个版本」。
+     */
+    private String versionLabel() {
+        String base = versionText();
+        if (!hasNewVersion()) return base;
+        return base + " · 最新 " + latest.versionName;
+    }
+
+    /**
+     * 点「当前版本」这一行（1.7.2）：
+     * 有新版 → 弹升级框，家长确认后走「下载 → 立即安装」两段式流程；
+     * 没有 → 提示已是最新，并顺手再查一次（网络刚恢复时不用退出去重进）。
+     */
+    private void onVersionRow() {
+        if (hasNewVersion()) {
+            mountUpgrade(latest);
+            return;
+        }
+        // 手上没有新版信息（没查过 / 上次没网 / 刚升完）：点一下就当「立即再查一次」，
+        // 查到了直接弹升级框，查不到明确回一句「已是最新」，别让家长对着灰字猜。
+        toast("正在检查最新版本…");
+        checkUpdate(true, true);
     }
 
     /** 会话还在、守护却不在：按磁盘快照恢复计时，别让设置页停在一个不动的数字上。 */
@@ -2106,7 +2152,9 @@ public class MainActivity extends Activity {
             valueHideIcon.setTextColor(prefs.hideIcon() && LauncherIcon.hidden(this)
                     ? Ui.BAD : Ui.ACCENT);
         }
-        valueVersion.setText(versionText());
+        valueVersion.setText(versionLabel());
+        // 有新版＝黄字（能点），没有＝灰字（点了只会提示已是最新）
+        valueVersion.setTextColor(hasNewVersion() ? Ui.ACCENT : Ui.DIM);
         if (valueLog != null) {
             valueLog.setText("查看 ›");
             valueLog.setTextColor(Ui.ACCENT);
@@ -2518,37 +2566,56 @@ public class MainActivity extends Activity {
     // ---------- 在线升级 ----------
 
     /**
-     * 每次进入应用检查一次。三个原则：
+     * 查一次线上版本。三个原则：
      * <ul>
      *   <li>没配置升级源 → 直接返回，一个字节都不发</li>
      *   <li>检查失败（没网 / DNS 挂了 / 服务器 500）→ 当成「没有更新」，静默放弃</li>
-     *   <li>只有真的拿到更高 versionCode 才弹</li>
+     *   <li>只有真的拿到更高 versionCode 才记成「有新版本」</li>
      * </ul>
      * 第二条是刻意的：电视没网是常态，绝不能让升级检查变成每次开机的扰民弹窗。
+     *
+     * @param popup    true = 查到新版就弹升级框
+     * @param announce true = 查不到新版时回一句「已是最新」（只有家长主动点版本行才用）
      */
-    private void checkUpdate() {
+    private void checkUpdate(boolean popup, boolean announce) {
         if (!Updater.enabled()) return;
         Updater.check(r -> {
             if (!r.ok()) {
                 android.util.Log.i("QuizGate", "update_check_fail: " + r.error);
                 return;
             }
-            int self = Updater.selfVersionCode(this);
+            int self = myCode > 0 ? myCode : Updater.selfVersionCode(this);
             android.util.Log.i("QuizGate", "update_check self=" + self
                     + " remote=" + r.versionCode + " (" + r.versionName + ")");
-            if (r.versionCode <= self) return;
-            pendingUpdate = r;
-            maybeShowUpdate();
+            // 线上不比本机新（含刚装完新版）就清掉，别让「· 最新 1.7.1」赖在旧机器上
+            latest = r.versionCode > self ? r : null;
+            refresh();                       // 版本行立刻反映结果，不用退出去重进
+            if (latest != null) {
+                if (popup) {
+                    pendingUpdate = latest;
+                    maybeShowUpdate();
+                }
+            } else if (announce) {
+                toast("当前已是最新版本 " + versionText());
+            }
         });
     }
 
-    /** 门禁没过之前不能弹：家长正在输口令，盖上去就把键盘挡住了。 */
+    /** 冷启动时的自动提示。门禁没过之前不能弹：家长正在输口令，盖上去就把键盘挡住了。 */
     private void maybeShowUpdate() {
         if (pendingUpdate == null || upgrade != null) return;
         if (gate != null && gate.getParent() != null) return;
         if (recovery != null || codeOverlay != null) return;
-        upgrade = new UpgradeView(this, pendingUpdate, () -> {
-            // 本次不再弹（避免反复打断）；下次冷启动 onCreate 会重新检查、重新弹
+        mountUpgrade(pendingUpdate);
+    }
+
+    /**
+     * 把升级框挂上（1.7.2 抽出来，自动弹与点版本行共用一份）。
+     * 关掉时只清 pendingUpdate：latest 留着，家长随时能再点版本行进来。
+     */
+    private void mountUpgrade(Updater.Result r) {
+        if (r == null || upgrade != null) return;
+        upgrade = new UpgradeView(this, r, () -> {
             pendingUpdate = null;
             hideUpgrade();
         });
