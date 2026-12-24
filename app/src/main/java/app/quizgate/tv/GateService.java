@@ -110,6 +110,12 @@ public class GateService extends Service implements MaskView.Host {
     private BroadcastReceiver screenRx;
     private long offU = 0, offE = 0;
     private boolean pendingMask = false;
+    /**
+     * 1.8.0：本局会话归属的小朋友档位。UI 切换档位时 prefs.activeKid 先变，
+     * ACTION_APPLY_MODE 稍后才到；这中间若 ticker 照常跑，会把旧档位的 remaining
+     * 写进新档位的余额。发现不一致就跳过本帧，等 APPLY_MODE 重算完再继续。
+     */
+    private int tickKid = 0;
     /** 遮罩被切走（HOME / 切应用）后重新置顶的节流。 */
     private long lastRegrabAt = 0L;
     private int focusLostCount = 0;
@@ -174,6 +180,7 @@ public class GateService extends Service implements MaskView.Host {
 
         registerScreenReceiver();
 
+        tickKid = prefs.activeKid();
         remaining = prefs.remainingMs();
         watchMs = prefs.watchMs();
         lastTick = SystemClock.uptimeMillis();
@@ -272,6 +279,7 @@ public class GateService extends Service implements MaskView.Host {
         }
         if (ACTION_APPLY_MODE.equals(action)) {
             prefs.setQuizOn(true);
+            tickKid = prefs.activeKid();
             int mode = prefs.mode();
             int p = prefs.phase();
             // 会话已开始就按新方式重算时长基准：时间银行是「余额」，其余是「本次时长」。
@@ -286,7 +294,10 @@ public class GateService extends Service implements MaskView.Host {
                 }
                 prefs.saveSnapshot(target, remaining);
             }
-            Log.i(TAG, "apply_mode=" + GateRules.modeName(mode) + " rem=" + remaining);
+            lastTick = SystemClock.uptimeMillis();
+            bank.warm(prefs.subjectKeys(), prefs.grade());
+            Log.i(TAG, "apply_mode=" + GateRules.modeName(mode) + " kid=" + prefs.activeKid()
+                    + " rem=" + remaining);
             reconcile();
             updateNotification();
             return START_STICKY;
@@ -351,6 +362,7 @@ public class GateService extends Service implements MaskView.Host {
         }
         if (ACTION_ENABLE.equals(action)) {
             prefs.setGateOn(true);
+            tickKid = prefs.activeKid();
             // 家长是在首页点「启动软件」的：App.uiVisible 此刻为 true，
             // 不同步过来的话服务会以为人在看电视，一启动就开始扣时。
             uiVisible = App.uiVisible;
@@ -408,6 +420,7 @@ public class GateService extends Service implements MaskView.Host {
         } else if (ACTION_START.equals(action)) {
             // 测试钩子：--ei durationMin 1 / --el remainingMs 4000，仅用于现场调试
             uiVisible = App.uiVisible;
+            tickKid = prefs.activeKid();
             int ovMin = intent.getIntExtra("durationMin", 0);
             long ovMs = intent.getLongExtra("remainingMs", -1L);
             if (ovMin > 0) prefs.setDurationMin(ovMin);
@@ -455,6 +468,11 @@ public class GateService extends Service implements MaskView.Host {
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
             if (!running) return;
+            if (prefs.activeKid() != tickKid) {
+                lastTick = SystemClock.uptimeMillis();
+                h.postDelayed(this, TICK_MS);
+                return;
+            }
             long now = SystemClock.uptimeMillis();
             long delta = now - lastTick;
             lastTick = now;
@@ -816,12 +834,14 @@ public class GateService extends Service implements MaskView.Host {
         long bal = GateRules.capBank(GateRules.addSec(before, prefs.perAnswerSec()));
         remaining = bal;
         int p = prefs.phase();
+        // 余额先落盘：原来「跨过门槛」那一支只写快照不写 balanceMs，要等约 1 秒后的
+        // tickRuleState 心跳才补上，这中间进程被杀就会丢掉刚攒的 30 秒，遮罩顶部也仍显示旧值。
+        prefs.saveRuleState(prefs.streak(), prefs.wrongToday(), prefs.unlockToday(),
+                prefs.cooldownUntil(), bal, watchMs, prefs.restUntil(), prefs.ruleDayKey());
         // 在软件页面里余额攒够门槛时，phase 直接从 LOCKED 转 RUNNING，回电视就能看
         if (p == Prefs.LOCKED && bal >= prefs.minBankMin() * 60_000L) {
             prefs.saveSnapshot(Prefs.RUNNING, remaining);
         } else {
-            prefs.saveRuleState(prefs.streak(), prefs.wrongToday(), prefs.unlockToday(),
-                    prefs.cooldownUntil(), bal, watchMs, prefs.restUntil(), prefs.ruleDayKey());
             prefs.saveSnapshot(p, remaining);
         }
         updateMini();

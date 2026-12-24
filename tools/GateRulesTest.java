@@ -20,6 +20,11 @@ public final class GateRulesTest {
 
     private static void yes(String name, boolean v) { eq(name, 1L, v ? 1L : 0L); }
 
+    private static void strEq(String name, String expect, String actual) {
+        if (expect.equals(actual)) { passed++; }
+        else { failed++; System.out.println("FAIL " + name + ": expect=" + expect + " actual=" + actual); }
+    }
+
     public static void main(String[] args) {
         // 休息时钟：关机/待机按墙上时间走；时钟回拨不把剩余越算越长
         eq("rest left normal", 60000L, RestClock.left(1000L, 61000L, 0L, 60000L));
@@ -94,6 +99,12 @@ public final class GateRulesTest {
         eq("day fixed after", 0L, "20261125".equals(
                 GateRules.logicalDay("20261125", "20261124", 120, true, 120)) ? 0L : 1L);
 
+        strEq("bank progress sub-minute", "已攒 0:30 / 1:00",
+                GateRules.progressText(GateRules.MODE_BANK, 0, 1, 30000L, 60000L));
+        strEq("bank progress whole minutes", "已攒 3 / 10 分钟",
+                GateRules.progressText(GateRules.MODE_BANK, 0, 1, 180000L, 600000L));
+        strEq("bank progress mixed", "已攒 1:30 / 5:00",
+                GateRules.progressText(GateRules.MODE_BANK, 0, 1, 90000L, 300000L));
         yes("bank locked below min", !GateRules.unlocked(GateRules.MODE_BANK, 9 * 60000L, 10 * 60000L, 99, 1));
         yes("bank unlocked at min", GateRules.unlocked(GateRules.MODE_BANK, 10 * 60000L, 10 * 60000L, 0, 1));
         yes("streak locked below", !GateRules.unlocked(GateRules.MODE_STREAK, 0, 0, 1, 2));

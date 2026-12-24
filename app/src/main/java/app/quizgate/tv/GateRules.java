@@ -195,11 +195,23 @@ public final class GateRules {
     public static String progressText(int mode, int streak, int need,
                                       long balanceMs, long minBalanceMs) {
         if (payout(mode) == PAYOUT_BANK) {
-            return "已攒 " + Math.max(0, balanceMs / 60_000L) + " / "
-                    + Math.max(0, minBalanceMs / 60_000L) + " 分钟";
+            long bal = Math.max(0L, balanceMs), min = Math.max(0L, minBalanceMs);
+            // 1.7.1 起积分可精确到秒：30 秒时不能显示成「已攒 0 / 1 分钟」（看着像没加上）。
+            // 整分钟才用「x / y 分钟」，带秒就统一用 m:ss。
+            if (bal % 60_000L == 0L && min % 60_000L == 0L) {
+                return "已攒 " + bal / 60_000L + " / " + min / 60_000L + " 分钟";
+            }
+            return "已攒 " + mss(bal) + " / " + mss(min);
         }
         if (threshold(mode) == TH_SINGLE) return "答对 1 题即可观看";
         return "已连对 " + Math.min(streak, need) + " / " + need + " 题";
+    }
+
+    /** 毫秒 → m:ss（向上取整到秒，30 秒不会显示成 0:29）。纯字符串拼装，不依赖 Android。 */
+    static String mss(long ms) {
+        long s = Math.max(0L, (ms + 999L) / 1000L);
+        long m = s / 60, r = s % 60;
+        return m + ":" + (r < 10 ? "0" : "") + r;
     }
 
     private static int clamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }

@@ -46,6 +46,11 @@ public class MainActivity extends Activity {
             valueReset, valuePause, valueCarryOver;
     /** 1.7.1 答题积分：答对加多少秒、答错减多少秒、清空当前积分。 */
     private TextView valueWrongSec, valueClearBalance;
+    /** 1.8.0 多小朋友：答题积累参数第一行「小朋友」，点开是档位管理面板。 */
+    private TextView valueKid;
+    /** 小朋友档位面板 / 改名面板。null = 没打开。 */
+    private KidPanel kidPanel;
+    private NamePanel namePanel;
     private TextView anchorWarn;
     /** 设置页的第一项（本次时长）。顶部返回按钮在 1.2.9 删掉后，焦点默认落在这里。 */
     private View firstRow;
@@ -210,6 +215,8 @@ public class MainActivity extends Activity {
         valueFixedNeed = addParam("连对题数", this::openFixedNeedPanel);
         valueFirstNeed = addParam("首次解锁题数", this::openFirstNeedPanel);
         valueStepAdd = addParam("之后每次题数", this::openStepAddPanel);
+        // 1.8.0 多小朋友：答题积累参数的第一行。先选「现在是谁」，下面的规则与余额都跟着他走
+        valueKid = addParam("小朋友", this::openKidPanel);
         valuePer = addParam("答对加时间", this::openPerAnswerPanel);
         valueWrongSec = addParam("答错减时间", this::openWrongSecPanel);
         valueMinBank = addParam("起看门槛", this::openMinBankPanel);
@@ -431,7 +438,9 @@ public class MainActivity extends Activity {
             case GateRules.MODE_BANK:
                 // 余额是这个模式的核心状态，摘要里直接写「已攒多少」，家长不用点进参数才知道。
                 // 用 mm:ss 而不是整分钟：0:24 显示成「0 分钟」会让人以为余额是 0。
-                return "已攒 " + Core.fmt(prefs.balanceMs()) + " · 满 "
+                // 多小朋友时把当前作答人写在最前面，免得把余额看成全家的。
+                return (prefs.multiKid() ? prefs.kidName(prefs.activeKid()) + " · " : "")
+                        + "已攒 " + Core.fmt(prefs.balanceMs()) + " · 满 "
                         + prefs.minBankMin() + " 分钟可看";
             case GateRules.MODE_OFF:
                 return "不答题 · 只保留看电视时间与休息规则";
@@ -451,8 +460,9 @@ public class MainActivity extends Activity {
      */
     private String homeModeLine() {
         String s = "答题方式：" + modeText();
-        if (prefs.quizOn() && prefs.mode() == GateRules.MODE_BANK && !prefs.gateOn()) {
-            s += " · 已攒 " + Core.fmt(prefs.balanceMs());
+        if (prefs.quizOn() && prefs.mode() == GateRules.MODE_BANK) {
+            if (prefs.multiKid()) s += " · " + prefs.kidName(prefs.activeKid());
+            if (!prefs.gateOn()) s += " · 已攒 " + Core.fmt(prefs.balanceMs());
         }
         return s;
     }
@@ -669,6 +679,8 @@ public class MainActivity extends Activity {
         // （延时/连对/解锁走「本次时长 + 答对延长」，没有余额概念，看不到这些行）。
         // 设置页也不重复显示，避免两页同一选项让人分不清改的是哪一处。
         boolean bankMode = params && GateRules.usesBankParams(mode);
+        // 1.8.0 多小朋友档位管理：只在「答题积累」方式下出现，和其他积分参数同一条线
+        row(valueKid, bankMode);
         row(valuePer, bankMode);
         row(valueWrongSec, bankMode);
         row(valueMinBank, bankMode);
@@ -1221,7 +1233,7 @@ public class MainActivity extends Activity {
         String[] labels = {"30 秒", "1 分钟", "1 分 30 秒", "2 分钟", "5 分钟"};
         int[] vals = {30, 60, 90, 120, 300};
         mountOption(new OptionPanel(this, "答对一题加多少时间",
-                "答题加时间、锁屏答题共用这条规则；可选预设或自定义到秒。",
+                kidApplyNote() + "答题加时间、锁屏答题共用这条规则；可选预设或自定义到秒。",
                 labels, vals, prefs.perAnswerSec(), "秒", 1, 3600,
                 v -> {
                     prefs.setPerAnswerSec(v);
@@ -1235,7 +1247,7 @@ public class MainActivity extends Activity {
         String[] labels = {"不扣", "10 秒", "30 秒", "1 分钟", "2 分钟"};
         int[] vals = {0, 10, 30, 60, 120};
         mountOption(new OptionPanel(this, "答错一题减多少时间",
-                "从累计积分里扣，最低到 0 不会变负；答错的冷却时间照旧。",
+                kidApplyNote() + "从累计积分里扣，最低到 0 不会变负。",
                 labels, vals, prefs.perWrongSec(), "秒", 1, 3600,
                 v -> {
                     prefs.setPerWrongSec(v);
@@ -1248,7 +1260,7 @@ public class MainActivity extends Activity {
         String[] labels = {"5", "10", "15", "20", "30"};
         int[] vals = {5, 10, 15, 20, 30};
         mountOption(new OptionPanel(this, "起看门槛（分钟）",
-                "每次启动软件时，余额满这么多分钟才能直接看；不够会先出题，攒够才放行。"
+                kidApplyNote() + "每次启动软件时，余额满这么多分钟才能直接看；不够会先出题，攒够才放行。"
                         + "当前已攒 " + Core.fmt(prefs.balanceMs()) + "。",
                 labels, vals, prefs.minBankMin(),
                 "分钟", 1, 240,
@@ -1424,7 +1436,8 @@ public class MainActivity extends Activity {
         }
         long bal = prefs.balanceMs();
         if (bal <= 0L) { toast("当前没有累计积分"); return; }
-        String sub = "当前已攒 " + Core.fmt(bal) + "。清空后积分归零，"
+        String sub = (prefs.multiKid() ? "「" + prefs.kidName(prefs.activeKid()) + "」" : "当前")
+                + "已攒 " + Core.fmt(bal) + "。清空后积分归零，"
                 + "正在观看会立刻锁定，需重新答题才能看；此操作不可撤销。";
         promptPinConfirm("清空累计积分", sub, () -> {
             if (prefs.gateOn() && prefs.phase() != Prefs.IDLE) {
@@ -1533,6 +1546,138 @@ public class MainActivity extends Activity {
         return base + " · " + prefs.subjectText();
     }
 
+    // ---------- 1.8.0 多小朋友：答题积累的档位管理 ----------
+
+    /** 「小朋友」行的右侧文案：只有一位时引导添加，多位时显示当前是谁与总数。 */
+    private String kidRowText() {
+        if (!prefs.multiKid()) return "仅 1 位 · 可添加";
+        return prefs.kidName(prefs.activeKid()) + " · 共 " + prefs.kidCount() + " 位";
+    }
+
+    /** 某位小朋友所在年级的短名，选人卡片 / 列表面板用。 */
+    private String kidGradeShort(int i) {
+        int g = prefs.kidGrade(i);
+        if (prefs.kidStage(i) == Prefs.STAGE_JUNIOR) {
+            return new String[]{"初一", "初二", "初三"}[Math.max(0, Math.min(2, g - 7))];
+        }
+        return Math.max(1, Math.min(6, g)) + " 年级";
+    }
+
+    private void openKidPanel() {
+        final int n = prefs.kidCount();
+        String[] names = new String[n];
+        String[] subs = new String[n];
+        for (int i = 0; i < n; i++) {
+            names[i] = prefs.kidName(i);
+            subs[i] = "已攒 " + Core.fmt(prefs.kidBalanceMs(i)) + " · " + kidGradeShort(i);
+        }
+        KidPanel p = new KidPanel(this, names, subs, prefs.activeKid(), Prefs.MAX_KIDS,
+                new KidPanel.Host() {
+                    @Override public void onSwitch(int kid) { switchKid(kid); }
+                    @Override public void onAdd() { addKid(); }
+                    @Override public void onRename(int kid) { openNamePanel(kid); }
+                    @Override public void onDelete(int kid) { deleteKid(kid); }
+                    @Override public void onClose() { hideKidPanel(); }
+                });
+        if (kidPanel != null && kidPanel.getParent() != null) root.removeView(kidPanel);
+        kidPanel = p;
+        root.addView(p, new FrameLayout.LayoutParams(-1, -1));
+        blockFocusBelow();
+    }
+
+    private void hideKidPanel() {
+        if (kidPanel != null && kidPanel.getParent() != null) root.removeView(kidPanel);
+        kidPanel = null;
+        blockFocusBelow();
+        View t = focusTarget();
+        if (t != null) t.post(t::requestFocus);
+    }
+
+    /** 档位变化后的共同收尾：运行中让服务按新档位重算，再刷新界面。 */
+    private void afterKidChanged(String msg) {
+        if (prefs.gateOn() && prefs.phase() != Prefs.IDLE) {
+            // 服务与本 Activity 同在主线程：档位先写盘，再让服务重算 remaining 并重判
+            // RUNNING / LOCKED；服务那边有 tickKid 保护，切换空档里不会把旧余额写串。
+            startService(new Intent(this, GateService.class).setAction(GateService.ACTION_APPLY_MODE));
+        }
+        refresh();
+        toast(msg);
+    }
+
+    private void switchKid(int kid) {
+        if (kid == prefs.activeKid()) return;
+        prefs.setActiveKid(kid);
+        afterKidChanged("已切换到：" + prefs.kidName(kid));
+        if (kidPanel != null && kidPanel.getParent() != null) openKidPanel();
+    }
+
+    private void addKid() {
+        if (prefs.kidCount() >= Prefs.MAX_KIDS) {
+            toast("最多 " + Prefs.MAX_KIDS + " 位小朋友");
+            return;
+        }
+        int idx = prefs.addKid();   // 复制当前档位的年级/科目与规则，余额与当日计数从 0 开始，并切到新档位
+        if (idx < 0) return;
+        afterKidChanged("已添加「" + prefs.kidName(idx) + "」：余额从 0 开始，规则先复制当前这位");
+        openNamePanel(idx);         // 顺手让家长给新小朋友起名字
+    }
+
+    private void deleteKid(int kid) {
+        String name = prefs.kidName(kid);
+        if (!prefs.deleteKid(kid)) {
+            toast("至少保留一位小朋友");
+            return;
+        }
+        // 删的是当前档位也没关系：Prefs.deleteKid 已把 activeKid 落到隔壁那位，
+        // 运行中会由 ACTION_APPLY_MODE 按新档位的余额重判。
+        afterKidChanged("已删除：" + name + (prefs.multiKid() ? "，当前：" + prefs.kidName(prefs.activeKid()) : ""));
+        if (kidPanel != null && kidPanel.getParent() != null) openKidPanel();
+    }
+
+    private void openNamePanel(int kid) {
+        final int target = kid;
+        NamePanel p = new NamePanel(this, "给「" + prefs.kidName(target) + "」改名",
+                prefs.kidName(target), new NamePanel.Listener() {
+                    @Override public void onSaved(String name) {
+                        prefs.setKidName(target, name);
+                        hideNamePanel();
+                        refresh();
+                        openKidPanel();
+                        toast("已改名为：" + prefs.kidName(target));
+                    }
+                    @Override public void onCancel() {
+                        hideNamePanel();
+                        openKidPanel();
+                    }
+                });
+        if (kidPanel != null && kidPanel.getParent() != null) root.removeView(kidPanel);
+        kidPanel = null;
+        if (namePanel != null && namePanel.getParent() != null) root.removeView(namePanel);
+        namePanel = p;
+        root.addView(p, new FrameLayout.LayoutParams(-1, -1));
+        blockFocusBelow();
+    }
+
+    private void hideNamePanel() {
+        if (namePanel != null) {
+            namePanel.hideIme();
+            if (namePanel.getParent() != null) root.removeView(namePanel);
+        }
+        namePanel = null;
+        blockFocusBelow();
+    }
+
+    /** 参数面板的说明里点明对哪位小朋友生效；只有一位时不打扰。 */
+    private String kidApplyNote() {
+        return prefs.multiKid() ? "当前小朋友：" + prefs.kidName(prefs.activeKid()) + "。" : "";
+    }
+
+    /** 多小朋友 + 答题积累时，状态大字前标明是谁在看的；其他情况为空串。 */
+    private String kidPhasePrefix() {
+        return prefs.multiKid() && prefs.bankActive()
+                ? prefs.kidName(prefs.activeKid()) + " · " : "";
+    }
+
     // ---------- 会话 ----------
 
     /**
@@ -1564,9 +1709,44 @@ public class MainActivity extends Activity {
             showAuthGate();
             return;
         }
+        // 1.8.0 多小朋友：启动时先选「今天谁看」（免密），选完按该小朋友的余额判放行/出题
+        if (kidPickNeeded()) {
+            openKidPickForStart();
+            return;
+        }
+        startGateNow();
+    }
+
+    /** 多小朋友 + 答题积累才需要启动选人；单小朋友与其他方式保持原流程。 */
+    private boolean kidPickNeeded() {
+        return prefs.multiKid() && prefs.quizOn() && prefs.mode() == GateRules.MODE_BANK;
+    }
+
+    private void startGateNow() {
         startForegroundService(new Intent(this, GateService.class).setAction(GateService.ACTION_ENABLE));
-        toast("软件已启动");
+        toast("软件已启动" + (kidPickNeeded() ? "：" + prefs.kidName(prefs.activeKid()) : ""));
         refresh();
+    }
+
+    /** 启动前选「今天谁看电视」：显示每位小朋友的余额与年级，默认停在上次选的那位。 */
+    private void openKidPickForStart() {
+        int n = prefs.kidCount();
+        String[] labels = new String[n];
+        String[] subs = new String[n];
+        int[] vals = new int[n];
+        for (int i = 0; i < n; i++) {
+            labels[i] = prefs.kidName(i);
+            subs[i] = "已攒 " + Core.fmt(prefs.kidBalanceMs(i)) + " · " + kidGradeShort(i);
+            vals[i] = i;
+        }
+        mountOption(new OptionPanel(this, "今天谁看电视？",
+                "每位小朋友各攒各的时间，题目按各自的年级出；启动后换人要家长口令。",
+                labels, subs, vals, prefs.activeKid(), "", 0, 0,
+                v -> {
+                    prefs.setActiveKid(v);
+                    hideOptionPanel();
+                    startGateNow();
+                }, this::hideOptionPanel));
     }
 
     private void doDisableGate() {
@@ -2078,7 +2258,8 @@ public class MainActivity extends Activity {
             View c = root.getChildAt(i);
             if (c == upgrade || c == codeOverlay || c == recovery || c == gate
                     || c == logPanel || c == guardPanel || c == optionPanel || c == authPanel
-                    || c == subjectPanel || c == bankManager) return c;
+                    || c == subjectPanel || c == bankManager
+                    || c == kidPanel || c == namePanel) return c;
         }
         return null;
     }
@@ -2121,6 +2302,7 @@ public class MainActivity extends Activity {
         valueFixedNeed.setText(prefs.fixedNeed() + " 题");
         valueFirstNeed.setText(prefs.firstNeed() + " 题");
         valueStepAdd.setText("+ " + prefs.stepAdd() + " 题");
+        if (valueKid != null) valueKid.setText(kidRowText());
         valuePer.setText("+ " + GateRules.secText(prefs.perAnswerSec()));
         valueWrongSec.setText("− " + GateRules.secText(prefs.perWrongSec()));
         valueMinBank.setText("满 " + prefs.minBankMin() + " 分钟");
@@ -2128,7 +2310,8 @@ public class MainActivity extends Activity {
                 ? "已攒 " + Core.fmt(prefs.balanceMs()) + " · 点击清空" : "当前 0");
         valueClearBalance.setTextColor(prefs.balanceMs() > 0 ? Ui.BAD : Ui.DIM);
         if (modeBankNote != null) {
-            modeBankNote.setText("当前已攒 " + Core.fmt(prefs.balanceMs())
+            String who = prefs.multiKid() ? prefs.kidName(prefs.activeKid()) + "：" : "";
+            modeBankNote.setText(who + "当前已攒 " + Core.fmt(prefs.balanceMs())
                     + " · 答对 +" + GateRules.secText(prefs.perAnswerSec())
                     + " · 答错 −" + GateRules.secText(prefs.perWrongSec()) + "\n"
                     + "答题积累模式下余额满 " + prefs.minBankMin()
@@ -2140,7 +2323,8 @@ public class MainActivity extends Activity {
                 ? clockText(prefs.resetAtMin()) : "跨天 0 点");
         valuePause.setText(prefs.pauseOnQuiz() ? "暂停" : "不暂停");
         valueCarryOver.setText(prefs.balanceCarryOver() ? "保留" : "清零");
-        valueGrade.setText(gradeText());
+        valueGrade.setText(prefs.multiKid() && prefs.mode() == GateRules.MODE_BANK
+                ? prefs.kidName(prefs.activeKid()) + " · " + gradeText() : gradeText());
         if (valueBank != null) valueBank.setText(bankName());
         valuePin.setText(prefs.hasPin() ? "已设置" : "未设置");
         // 只存哈希：应用里看不到已生成的码，想再看只能重新生成（旧码立即作废）
@@ -2220,6 +2404,7 @@ public class MainActivity extends Activity {
         if (gate != null && gate.getParent() != null) return;
         if (recovery != null || codeOverlay != null || upgrade != null || logPanel != null) return;
         if (guardPanel != null || optionPanel != null || subjectPanel != null || authPanel != null) return;
+        if (kidPanel != null || namePanel != null) return;
         View t = focusTarget();
         if (t == null) return;
         focusInited = true;
@@ -2320,7 +2505,7 @@ public class MainActivity extends Activity {
         } else if (p == Prefs.LOCKED) {
             // 答题积累的锁定是「余额不够门槛」，余额本身还在，直接显示攒了多少比 0:00 有用
             if (prefs.bankActive() && prefs.remainingMs() > 0) {
-                phase = "余额不足 · 点「答题加时间」";
+                phase = kidPhasePrefix() + "余额不足 · 点「答题加时间」";
                 big = Core.fmt(prefs.remainingMs());
             } else {
                 phase = "已锁定 · 等待答题";
@@ -2348,12 +2533,12 @@ public class MainActivity extends Activity {
             // 在软件自己的页面里不扣时（服务端同步跳过累加），数字不动。原来的
             // 「计时暂停 · 正在使用本软件」家长看不懂，改成直接说这串数字是什么：
             // 「距离下次锁屏时间」。本页面不计时这点由首页底部那行提示负责说明。
-            phase = "距离下次锁屏时间";
+            phase = kidPhasePrefix() + "距离下次锁屏时间";
             big = Core.fmt(prefs.remainingMs());
         } else {
             // 和「在本页面」那一支用同一句话，家长不用猜「计时中」计的是哪个时。
             // 这一支的读数是逐秒往下走的（只有回电视才累加）。
-            phase = "距离下次锁屏时间";
+            phase = kidPhasePrefix() + "距离下次锁屏时间";
             big = Core.fmt(prefs.remainingMs());
         }
         if (homePhase != null) homePhase.setText(phase);
@@ -2481,6 +2666,15 @@ public class MainActivity extends Activity {
         }
         if (top != null && top == subjectPanel) {
             if (subjectPanel.consumeKey(e)) return true;
+            return true;
+        }
+        if (top != null && top == namePanel) {
+            // 改名面板：列表模式自路由；输入模式让系统把按键交给 EditText / 输入法
+            if (namePanel.consumeKey(e)) return true;
+            return super.dispatchKeyEvent(e);
+        }
+        if (top != null && top == kidPanel) {
+            kidPanel.consumeKey(e);
             return true;
         }
         if (top != null && top == authPanel) {

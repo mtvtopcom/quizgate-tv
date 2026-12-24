@@ -89,21 +89,22 @@ public final class Prefs {
      * 家长改过之后写新键、老键留着不再读，覆盖升级也不会把新设置打回分钟档。
      */
     public int perAnswerSec() {
-        if (sp.contains("perAnswerSec")) return clamp(sp.getInt("perAnswerSec", 60), 1, 3600);
-        return clamp(sp.getInt("perAnswerMin", 1), 1, 60) * 60;
+        String k = kk("perAnswerSec");
+        if (sp.contains(k)) return clamp(sp.getInt(k, 60), 1, 3600);
+        return clamp(sp.getInt(kk("perAnswerMin"), 1), 1, 60) * 60;
     }
-    public void setPerAnswerSec(int v) { sp.edit().putInt("perAnswerSec", clamp(v, 1, 3600)).commit(); }
+    public void setPerAnswerSec(int v) { sp.edit().putInt(kk("perAnswerSec"), clamp(v, 1, 3600)).commit(); }
 
     /**
      * 答题减时间：答错一题扣多少秒（0..3600），0 = 不扣分（沿用旧行为）。
      * 扣分最低到 0 为止，不产生负余额；答错仍按当日累计次数冷却。
      */
-    public int perWrongSec() { return clamp(sp.getInt("perWrongSec", 0), 0, 3600); }
-    public void setPerWrongSec(int v) { sp.edit().putInt("perWrongSec", clamp(v, 0, 3600)).commit(); }
+    public int perWrongSec() { return clamp(sp.getInt(kk("perWrongSec"), 0), 0, 3600); }
+    public void setPerWrongSec(int v) { sp.edit().putInt(kk("perWrongSec"), clamp(v, 0, 3600)).commit(); }
 
     /** 答题积累·起看门槛：每次启动软件时，余额满这么多分钟才直接放行（1..240）。 */
-    public int minBankMin() { return sp.getInt("minBankMin", 10); }
-    public void setMinBankMin(int v) { sp.edit().putInt("minBankMin", clamp(v, 1, 240)).commit(); }
+    public int minBankMin() { return clamp(sp.getInt(kk("minBankMin"), 10), 1, 240); }
+    public void setMinBankMin(int v) { sp.edit().putInt(kk("minBankMin"), clamp(v, 1, 240)).commit(); }
 
     /** 每天允许看电视的时间窗（本地分钟数，设置页显示为「看电视时间」）。默认 0..1440 = 全天，避免老用户升级后突然被锁死。 */
     public int windowStart() { return clamp(sp.getInt("windowStart", 0), 0, 1440); }
@@ -187,11 +188,11 @@ public final class Prefs {
     public static final String[] SUBJECT_KEYS = {"chinese", "math", "english"};
     public static final String[] SUBJECT_NAMES = {"语文", "数学", "英语"};
 
-    public int subject() { return clamp(sp.getInt("subject", SUBJECT_MATH), 0, 2); }
+    public int subject() { return clamp(sp.getInt(kk("subject"), SUBJECT_MATH), 0, 2); }
 
     /** 1.5.0：单选改多选；兼容只有 subject 的老数据（取这一科）。 */
     public int subjectMask() {
-        int m = sp.getInt("subjectMask", 0) & 0x7;
+        int m = sp.getInt(kk("subjectMask"), 0) & 0x7;
         if (m == 0) m = 1 << subject();
         return m;
     }
@@ -203,7 +204,7 @@ public final class Prefs {
         while (primary < 3 && (m & (1 << primary)) == 0) primary++;
         if (primary > 2) primary = SUBJECT_MATH;
         // subject 仍写成主科目（最低位），老代码/旧快照读它不会拿到空值
-        sp.edit().putInt("subjectMask", m).putInt("subject", primary).commit();
+        sp.edit().putInt(kk("subjectMask"), m).putInt(kk("subject"), primary).commit();
     }
 
     public void setSubject(int v) { setSubjectMask(1 << clamp(v, 0, 2)); }
@@ -325,20 +326,164 @@ public final class Prefs {
      * 别让一个设了 8 年级的电视突然显示「小学」。
      */
     public int stage() {
-        if (sp.contains("stage")) return clamp(sp.getInt("stage", STAGE_PRIMARY), 0, 1);
-        return sp.getInt("grade", 3) >= 7 ? STAGE_JUNIOR : STAGE_PRIMARY;
+        if (sp.contains(kk("stage"))) return clamp(sp.getInt(kk("stage"), STAGE_PRIMARY), 0, 1);
+        return sp.getInt(kk("grade"), 3) >= 7 ? STAGE_JUNIOR : STAGE_PRIMARY;
     }
 
-    public void setStage(int v) { sp.edit().putInt("stage", clamp(v, 0, 1)).commit(); }
+    public void setStage(int v) { sp.edit().putInt(kk("stage"), clamp(v, 0, 1)).commit(); }
 
-    public int grade() { return sp.getInt("grade", 3); }
-    public void setGrade(int v) { sp.edit().putInt("grade", clamp(v, 1, 9)).commit(); }
+    public int grade() { return clamp(sp.getInt(kk("grade"), 3), 1, 9); }
+    public void setGrade(int v) { sp.edit().putInt(kk("grade"), clamp(v, 1, 9)).commit(); }
 
     /**
      * 抽题下限。初中不能回落到小学题：{@link QuizBank} 抽不到题会逐级往下退，
      * 不设下限的话初二会抽到「3 + 4 = ?」。
      */
     public int floorGrade() { return stage() == STAGE_JUNIOR ? 7 : 1; }
+
+    // ---------- 多用户：小朋友档位（1.8.0） ----------
+    /**
+     * 「答题积累」的多用户：最多 6 位小朋友，每人一套累计余额、年级/科目、答题规则
+     * 与当天计数。0 号沿用老键名（升级后原有数据就是「小朋友 1」），1..5 号键加 k{i}_ 前缀，
+     * 所以 kidCount=1 时行为与老版本完全一致，覆盖升级不丢任何东西。
+     */
+    public static final int MAX_KIDS = 6;
+
+    public int kidCount() { return clamp(sp.getInt("kidCount", 1), 1, MAX_KIDS); }
+
+    public boolean multiKid() { return kidCount() > 1; }
+
+    public boolean kidExists(int i) { return i >= 0 && i < kidCount(); }
+
+    public int activeKid() { return clamp(sp.getInt("activeKid", 0), 0, kidCount() - 1); }
+
+    public void setActiveKid(int i) { sp.edit().putInt("activeKid", clamp(i, 0, kidCount() - 1)).commit(); }
+
+    public String kidName(int i) {
+        String d = "小朋友 " + (i + 1);
+        String v = sp.getString(kidKey(i, "name"), d);
+        return v == null || v.trim().isEmpty() ? d : v;
+    }
+
+    public void setKidName(int i, String name) {
+        String n = name == null ? "" : name.trim().replaceAll("\\s+", " ");
+        if (n.isEmpty()) return;
+        if (n.length() > 6) n = n.substring(0, 6);
+        sp.edit().putString(kidKey(i, "name"), n).commit();
+    }
+
+    public long kidBalanceMs(int i) {
+        if (i == activeKid()) return balanceMs();
+        return Math.max(0L, sp.getLong(kidKey(i, "balanceMs"), 0L));
+    }
+
+    public int kidGrade(int i) {
+        if (i == activeKid()) return grade();
+        return clamp(sp.getInt(kidKey(i, "grade"), 3), 1, 9);
+    }
+
+    public int kidStage(int i) {
+        if (i == activeKid()) return stage();
+        if (sp.contains(kidKey(i, "stage"))) return clamp(sp.getInt(kidKey(i, "stage"), 0), 0, 1);
+        return sp.getInt(kidKey(i, "grade"), 3) >= 7 ? STAGE_JUNIOR : STAGE_PRIMARY;
+    }
+
+    /** 当前档位的存储键：0 号用老键名，1..5 号用 k{i}_ 前缀。 */
+    private String kk(String base) { return kidKey(activeKid(), base); }
+
+    private static String kidKey(int i, String base) {
+        return i == 0 ? base : "k" + i + "_" + base;
+    }
+
+    /**
+     * 新增一位小朋友：复制当前档位的年级/科目与答题规则（方便家长只改年级），
+     * 余额与当日计数从 0 开始；成功后自动切到新档位并返回其下标。
+     */
+    public int addKid() {
+        int n = kidCount();
+        if (n >= MAX_KIDS) return -1;
+        int dst = n;
+        int stage = stage(), grade = grade(), subject = subject(), mask = subjectMask();
+        int per = perAnswerSec(), wrong = perWrongSec(), minBank = minBankMin();
+        boolean carry = balanceCarryOver();
+        String day = logicalDayKey();
+        sp.edit()
+                .putString(kidKey(dst, "name"), "小朋友 " + (dst + 1))
+                .putInt(kidKey(dst, "stage"), stage)
+                .putInt(kidKey(dst, "grade"), grade)
+                .putInt(kidKey(dst, "subject"), subject)
+                .putInt(kidKey(dst, "subjectMask"), mask)
+                .putInt(kidKey(dst, "perAnswerSec"), per)
+                .putInt(kidKey(dst, "perWrongSec"), wrong)
+                .putInt(kidKey(dst, "minBankMin"), minBank)
+                .putBoolean(kidKey(dst, "balanceCarryOver"), carry)
+                .putLong(kidKey(dst, "balanceMs"), 0L)
+                .putInt(kidKey(dst, "streak"), 0)
+                .putInt(kidKey(dst, "wrongToday"), 0)
+                .putInt(kidKey(dst, "unlockToday"), 0)
+                .putLong(kidKey(dst, "cooldownUntil"), 0L)
+                .putString(kidKey(dst, "ruleDayKey"), day)
+                .putInt("kidCount", dst + 1)
+                .putInt("activeKid", dst)
+                .commit();
+        return dst;
+    }
+
+    /**
+     * 删除一位小朋友（至少保留一位），后面的档位依次前移补位。
+     * <p>删的是当前档位时自动切到隔壁：优先接替它的下一位（前移后落在同一格），
+     * 删的是最后一位就落到新的最后一位；绝不会留下 activeKid 越界。
+     */
+    public boolean deleteKid(int idx) {
+        int n = kidCount();
+        if (n <= 1 || idx < 0 || idx >= n) return false;
+        android.content.SharedPreferences.Editor ed = sp.edit();
+        for (int j = idx + 1; j < n; j++) copyKid(ed, j, j - 1);
+        clearKid(ed, n - 1);
+        int active = activeKid();
+        if (active > idx) active--;
+        else if (active == idx) active = Math.min(idx, n - 2);
+        ed.putInt("kidCount", n - 1).putInt("activeKid", active);
+        ed.commit();
+        return true;
+    }
+
+    private static final String[] KID_INT_KEYS = {"stage", "grade", "subject", "subjectMask",
+            "perAnswerSec", "perAnswerMin", "perWrongSec", "minBankMin",
+            "streak", "wrongToday", "unlockToday"};
+    private static final String[] KID_LONG_KEYS = {"balanceMs", "cooldownUntil"};
+    private static final String[] KID_BOOL_KEYS = {"balanceCarryOver"};
+    private static final String[] KID_STR_KEYS = {"ruleDayKey", "name"};
+
+    private void copyKid(android.content.SharedPreferences.Editor ed, int from, int to) {
+        for (String k : KID_INT_KEYS) {
+            String f = kidKey(from, k);
+            if (sp.contains(f)) ed.putInt(kidKey(to, k), sp.getInt(f, 0));
+            else ed.remove(kidKey(to, k));
+        }
+        for (String k : KID_LONG_KEYS) {
+            String f = kidKey(from, k);
+            if (sp.contains(f)) ed.putLong(kidKey(to, k), sp.getLong(f, 0L));
+            else ed.remove(kidKey(to, k));
+        }
+        for (String k : KID_BOOL_KEYS) {
+            String f = kidKey(from, k);
+            if (sp.contains(f)) ed.putBoolean(kidKey(to, k), sp.getBoolean(f, false));
+            else ed.remove(kidKey(to, k));
+        }
+        for (String k : KID_STR_KEYS) {
+            String f = kidKey(from, k);
+            if (sp.contains(f)) ed.putString(kidKey(to, k), sp.getString(f, ""));
+            else ed.remove(kidKey(to, k));
+        }
+    }
+
+    private void clearKid(android.content.SharedPreferences.Editor ed, int i) {
+        for (String k : KID_INT_KEYS) ed.remove(kidKey(i, k));
+        for (String k : KID_LONG_KEYS) ed.remove(kidKey(i, k));
+        for (String k : KID_BOOL_KEYS) ed.remove(kidKey(i, k));
+        for (String k : KID_STR_KEYS) ed.remove(kidKey(i, k));
+    }
 
     // ---------- 会话快照 ----------
     public int phase() { return sp.getInt("phase", IDLE); }
@@ -377,17 +522,17 @@ public final class Prefs {
     public long heartbeatAt() { return sp.getLong("heartbeatAt", 0L); }
 
     // ---------- 规则引擎会话状态（1.6.0） ----------
-    public int streak() { return sp.getInt("streak", 0); }
-    public int wrongToday() { return sp.getInt("wrongToday", 0); }
-    public int unlockToday() { return sp.getInt("unlockToday", 0); }
+    public int streak() { return sp.getInt(kk("streak"), 0); }
+    public int wrongToday() { return sp.getInt(kk("wrongToday"), 0); }
+    public int unlockToday() { return sp.getInt(kk("unlockToday"), 0); }
     /** 墙上时钟毫秒，0 = 不在冷却。重启后仍按绝对时间续算。 */
-    public long cooldownUntil() { return sp.getLong("cooldownUntil", 0L); }
+    public long cooldownUntil() { return sp.getLong(kk("cooldownUntil"), 0L); }
     public long cooldownLeftMs() { return Math.max(0L, cooldownUntil() - System.currentTimeMillis()); }
 
     /** 答题攒下的可观看时长；只增不因「结束会话」清零（跨天是否清零由 carryOver 决定）。 */
-    public long balanceMs() { return sp.getLong("balanceMs", 0L); }
-    public boolean balanceCarryOver() { return sp.getBoolean("balanceCarryOver", true); }
-    public void setBalanceCarryOver(boolean v) { sp.edit().putBoolean("balanceCarryOver", v).commit(); }
+    public long balanceMs() { return sp.getLong(kk("balanceMs"), 0L); }
+    public boolean balanceCarryOver() { return sp.getBoolean(kk("balanceCarryOver"), true); }
+    public void setBalanceCarryOver(boolean v) { sp.edit().putBoolean(kk("balanceCarryOver"), v).commit(); }
 
     /** 本次启动以来的累计观看时长：锁屏、休息、答题期间都不累加。 */
     public long watchMs() { return sp.getLong("watchMs", 0L); }
@@ -450,7 +595,7 @@ public final class Prefs {
         sp.edit().putLong("restUntil", until).putLong("restMarkAt", 0L).apply();
     }
 
-    public String ruleDayKey() { return sp.getString("ruleDayKey", ""); }
+    public String ruleDayKey() { return sp.getString(kk("ruleDayKey"), ""); }
 
     /**
      * 停止软件＝这次防护结束：累计观看与休息截止一并清掉，下次启动从 0 重新计。
@@ -474,14 +619,14 @@ public final class Prefs {
     public void saveRuleState(int streak, int wrongToday, int unlockToday, long cooldownUntil,
                               long balanceMs, long watchMs, long restUntil, String dayKey) {
         android.content.SharedPreferences.Editor ed = sp.edit()
-                .putInt("streak", Math.max(0, streak))
-                .putInt("wrongToday", Math.max(0, wrongToday))
-                .putInt("unlockToday", Math.max(0, unlockToday))
-                .putLong("cooldownUntil", Math.max(0L, cooldownUntil))
-                .putLong("balanceMs", Math.max(0L, balanceMs))
+                .putInt(kk("streak"), Math.max(0, streak))
+                .putInt(kk("wrongToday"), Math.max(0, wrongToday))
+                .putInt(kk("unlockToday"), Math.max(0, unlockToday))
+                .putLong(kk("cooldownUntil"), Math.max(0L, cooldownUntil))
+                .putLong(kk("balanceMs"), Math.max(0L, balanceMs))
                 .putLong("watchMs", Math.max(0L, watchMs))
                 .putLong("restUntil", Math.max(0L, restUntil))
-                .putString("ruleDayKey", dayKey == null ? "" : dayKey);
+                .putString(kk("ruleDayKey"), dayKey == null ? "" : dayKey);
         if (restUntil <= 0L) {
             // 休息结束/取消：把跨进程恢复用的时钟字段一起收掉，避免下次误判
             ed.putLong("restStartedAt", 0L)
@@ -494,7 +639,7 @@ public final class Prefs {
 
     /** 心跳允许丢：余额/累计观看每秒写一次就够，用 apply 不阻塞主线程。 */
     public void tickRuleState(long balanceMs, long watchMs) {
-        sp.edit().putLong("balanceMs", Math.max(0L, balanceMs))
+        sp.edit().putLong(kk("balanceMs"), Math.max(0L, balanceMs))
                 .putLong("watchMs", Math.max(0L, watchMs))
                 .putLong("heartbeatAt", System.currentTimeMillis()).apply();
     }

@@ -267,19 +267,19 @@ public class MaskView extends FrameLayout {
                 prefs.stepAdd(), prefs.unlockToday());
         String prog = GateRules.progressText(prefs.mode(), prefs.streak(), need,
                 prefs.balanceMs(), prefs.minBankMin() * 60_000L);
+        // 1.8.0 多小朋友：顶部标明「谁在答」，避免两个孩子混着用同一份余额
+        String kp = kidPrefix();
         if (earn) {
             // 加时间模式不关心门槛，只显示「现在攒了多少、答对能加多少」
             kicker.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
-            String t = "答题加时间 · 已攒 " + Core.fmt(prefs.balanceMs())
-                    + " · 答对 +" + GateRules.secText(prefs.perAnswerSec())
-                    + " · 答错 −" + GateRules.secText(prefs.perWrongSec());
+            String t = earnKicker(prefs.balanceMs());
             kicker.setText(q.fallback ? t + " · 已用默认题库" : t);
         } else if (q.fallback) {
             kicker.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
-            kicker.setText(prog + " · 已用默认题库");
+            kicker.setText(kp + prog + " · 已用默认题库");
         } else {
             kicker.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20);
-            kicker.setText(prog);
+            kicker.setText(kp + prog);
         }
         for (int i = 0; i < 4; i++) opts[i].setText(q.options[i]);
         feedback.setText("");
@@ -327,6 +327,17 @@ public class MaskView extends FrameLayout {
         select(row * 2 + col);
     }
 
+    /** 多小朋友时才加名字前缀；单档位（老用户）文案保持原样。 */
+    private String kidPrefix() {
+        return prefs.multiKid() ? prefs.kidName(prefs.activeKid()) + " · " : "";
+    }
+
+    private String earnKicker(long bal) {
+        return "答题加时间 · " + kidPrefix() + "已攒 " + Core.fmt(bal)
+                + " · 答对 +" + GateRules.secText(prefs.perAnswerSec())
+                + " · 答错 −" + GateRules.secText(prefs.perWrongSec());
+    }
+
     private String unlockText() {
         int mode = prefs.mode();
         if (mode == GateRules.MODE_BANK) {
@@ -355,9 +366,7 @@ public class MaskView extends FrameLayout {
                 }
                 feedback.setText(t);
                 kicker.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
-                kicker.setText("答题加时间 · 已攒 " + Core.fmt(bal)
-                        + " · 答对 +" + GateRules.secText(prefs.perAnswerSec())
-                        + " · 答错 −" + GateRules.secText(prefs.perWrongSec()));
+                kicker.setText(earnKicker(bal));
                 postDelayed(this::nextQuestion, 700);
                 return;
             }
@@ -369,8 +378,8 @@ public class MaskView extends FrameLayout {
             } else {
                 int need = GateRules.needed(prefs.mode(), prefs.fixedNeed(), prefs.firstNeed(),
                         prefs.stepAdd(), prefs.unlockToday());
-                feedback.setText(GateRules.progressText(prefs.mode(), prefs.streak(), need,
-                        prefs.balanceMs(), prefs.minBankMin() * 60_000L));
+                feedback.setText(kidPrefix() + GateRules.progressText(prefs.mode(), prefs.streak(),
+                        need, prefs.balanceMs(), prefs.minBankMin() * 60_000L));
                 postDelayed(this::nextQuestion, 700);
             }
         } else {
