@@ -9,9 +9,11 @@ import android.os.Build;
 public class BootReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context c, Intent intent) {
+        // 1.8.1：升级/重启后先恢复桌面入口组件——旧版「隐藏图标」遗留的禁用状态必须清掉，
+        // 否则桌面图标不会自己回来（包管理器会持久化组件启停）。
+        LauncherEntryRestore.restore(c);
         Prefs p = new Prefs(c);
-        // 覆盖升级装完，系统会先把进程杀掉再抛这个广播：家长眼前是电视桌面，
-        // 装了「隐藏图标」的机器连图标都没有，只能去通知栏找。这里把界面直接拉回来，
+        // 覆盖升级装完，系统会先把进程杀掉再抛这个广播：这里把界面直接拉回来，
         // 拉不起来（某些 ROM 限制后台启动界面）就退化成原来的「恢复会话」。
         if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) {
             try {
@@ -22,17 +24,8 @@ public class BootReceiver extends BroadcastReceiver {
             }
         }
         // 熔断期间绝不拉起服务：否则「开机 → 崩 → 重启 → 崩」这个循环会一直在后台闪
-        if (p.safeMode()) {
-            LauncherIcon.setHidden(c, false);
-            return;
-        }
-        if (p.phase() == Prefs.IDLE) {
-            // 会话已结束/未开始：组件状态可能被上一次守护留在「禁用」，这里补回来
-            LauncherIcon.setHidden(c, false);
-            return;
-        }
-        // 覆盖升级/开机后按当前偏好 + 会话快照对齐一次（服务起来后还会再对齐）
-        LauncherIcon.sync(c);
+        if (p.safeMode()) return;
+        if (p.phase() == Prefs.IDLE) return;
         Intent s = new Intent(c, GateService.class).setAction(GateService.ACTION_RESTORE);
         try {
             if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(s);

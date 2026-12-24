@@ -217,8 +217,6 @@ public class GateService extends Service implements MaskView.Host {
             Log.e(TAG, "safe_mode 连续 " + Prefs.MAX_CRASH + " 次崩溃（最后一次 " + prefs.crashInfo()
                     + "）-> 停止守护，不再重启");
             notify("守护已停止（安全模式）：连续崩溃，请到设置页处理");
-            // 熔断后守护不再跑；图标必须回来，否则家长连设置页都找不到
-            LauncherIcon.setHidden(this, false);
             return false;
         }
         bootAt = SystemClock.uptimeMillis();
@@ -239,8 +237,6 @@ public class GateService extends Service implements MaskView.Host {
         if (ACTION_DISABLE.equals(action)) {
             // 总开关：彻底停下守护，通知监听也不会再把它拉起来
             prefs.setGateOn(false);
-            // 停止软件 = 立刻把桌面图标还给家长；这条分支随后就 stopSelf，不会走到 reconcile
-            LauncherIcon.setHidden(this, false);
             // 停止软件＝这次防护结束，下次启动重新计时：累计观看清零，正在休息的直接解除
             // （否则重启后的第一帧会因为「休息已到期」再闪一次遮罩）。
             prefs.resetWatchAndRest();
@@ -446,7 +442,6 @@ public class GateService extends Service implements MaskView.Host {
         if (!Settings.canDrawOverlays(this)) {
             Log.w(TAG, "no overlay permission -> 守护不可信，会话作废");
             prefs.resetSession();
-            LauncherIcon.setHidden(this, false);
             notify("缺少悬浮窗权限，守护已停止");
             stopSelf();
             return START_NOT_STICKY;
@@ -929,16 +924,12 @@ public class GateService extends Service implements MaskView.Host {
         // 家长主动结束 = 这次服务是健康的，不能因为「短会话反复起停」被算成异常启动
         prefs.markStable();
         prefs.resetSession();
-        LauncherIcon.setHidden(this, false);
         notify("会话已结束");
         stopForeground(true);
         stopSelf();
     }
 
     private void reconcile() {
-        // 1.7.1：图标跟随「开启隐藏 + 守护中」这条总状态。必须放在 inAppSurface 的早退之前，
-        // 家长在软件页面里调设置时也要保持/恢复正确的桌面图标。
-        LauncherIcon.sync(this);
         int p = prefs.phase();
         // 家长在软件自己的页面里：一律不挂窗。否则在设置页调参数会被锁屏遮罩盖住，
         // 也没法点「答题加时间」。phase 照常推进，等回到电视（ui_state=false）再 reconcile 补挂。

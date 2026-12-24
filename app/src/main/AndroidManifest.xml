@@ -41,10 +41,11 @@
         android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
-        <!-- 1.7.1：「隐藏图标」要能只摘桌面入口、不杀进程也不影响通知/服务回首页。
-             启动过滤器必须从 activity 挪到 activity-alias 上——禁用 alias 只会隐藏桌面图标，
-             MainActivity 本身仍可用显式 Intent 拉起（通知栏 PendingIntent 和遮罩输对口令都走这条路）。
-             两个坑：alias 必须声明在 targetActivity 之后；target 必须 exported=true。 -->
+        <!-- 桌面入口放在 activity-alias 上：通知栏 PendingIntent、遮罩输对口令与守护服务
+             都用显式 Intent 拉 MainActivity，不依赖桌面入口。
+             两个坑：alias 必须声明在 targetActivity 之后；target 必须 exported=true。
+             （1.7.1–1.8.0 曾用禁用该 alias 实现「隐藏图标」，1.8.1 已移除该功能，
+               并会在启动时恢复被旧版禁用的 alias，见 LauncherEntryRestore。） -->
         <activity
             android:name=".MainActivity"
             android:exported="true"

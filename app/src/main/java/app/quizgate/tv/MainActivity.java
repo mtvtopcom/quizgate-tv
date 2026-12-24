@@ -37,8 +37,6 @@ public class MainActivity extends Activity {
     private LinearLayout content;
 
     private TextView valueDuration, valueExtend, valueGrade, valuePin, valueRecovery, valueGuard;
-    /** 1.7.1「隐藏图标」开关行：全局项，默认关。 */
-    private TextView valueHideIcon;
     private TextView valueVersion, valueLog;
     /** 1.6.0 规则引擎设置行（只在「答题方式」页里按方式显示）。 */
     private TextView valueFixedNeed, valueFirstNeed, valueStepAdd,
@@ -236,7 +234,6 @@ public class MainActivity extends Activity {
         // 1.3.0：授权自检、显示权限按钮、卸载留痕全部收进「守护状态」子页，
         // 设置页只留这一个入口。家长按进去能看到每一项的状态与修复命令。
         valueGuard = addRow("守护状态", this::showGuardPanel);
-        valueHideIcon = addRow("隐藏图标", this::toggleHideIcon);
         // 1.7.2：这一行同时也是升级入口——有新版时右侧会写「· 最新 X.Y.Z」，点它弹升级框
         valueVersion = addRow("当前版本", this::onVersionRow);
 
@@ -697,7 +694,6 @@ public class MainActivity extends Activity {
         row(valuePin, global);
         row(valueRecovery, global);
         row(valueGuard, global);
-        row(valueHideIcon, global);
         row(valueVersion, global);
         row(valueLog, global);
         if (modeIntro != null) modeIntro.setVisibility(modeConfig ? View.VISIBLE : View.GONE);
@@ -1002,12 +998,6 @@ public class MainActivity extends Activity {
         guardBody.addView(authLine("通知使用权", notif, notif ? null
                 : "adb shell cmd notification allow_listener " + getPackageName() + "/" + getPackageName() + ".NotifProbe"));
         guardBody.addView(authLine("守护服务", needGuard ? alive : true, null));
-        // 1.7.1：图标被隐藏时给家长一条明确的自检信息，避免误以为应用被卸载了
-        boolean iconHidden = LauncherIcon.hidden(this);
-        TextView iconLine = Ui.label(this, iconHidden
-                ? "桌面图标：已隐藏 · 从通知栏进入本软件" : "桌面图标：显示中",
-                19, iconHidden ? Ui.BAD : Ui.ACCENT);
-        guardBody.addView(iconLine);
 
         // 卸载留痕：只有真的卸过才摆出来。没痕迹 = 什么都不显示，
         // 「未启用」这种需要 adb 才能处理的提示不再打扰家长（可选功能，装机时配）。
@@ -1452,28 +1442,6 @@ public class MainActivity extends Activity {
         });
     }
 
-    /**
-     * 1.7.1「隐藏图标」：只存偏好并立刻对齐一次。守护没启动时图标不摘，
-     * 所以孩子在那之前仍能从桌面打开软件；启动后由 GateService 负责隐藏。
-     */
-    private void toggleHideIcon() {
-        boolean v = !prefs.hideIcon();
-        prefs.setHideIcon(v);
-        LauncherIcon.sync(this);
-        refresh();
-        if (!v) {
-            toast("隐藏图标已关闭：桌面图标保持显示");
-        } else if (LauncherIcon.hidden(this)) {
-            toast("已隐藏桌面图标：请从通知栏进入本软件");
-        } else if (!LauncherIcon.notifListenerOn(this)) {
-            toast("通知使用权未开，图标暂不隐藏；先去「守护状态」补授权");
-        } else if (prefs.gateOn() && prefs.phase() != Prefs.IDLE && !prefs.safeMode()) {
-            toast("当前桌面未允许隐藏图标；守护照常运行");
-        } else {
-            toast("已开启：启动软件后图标隐藏，之后从通知栏进入");
-        }
-    }
-
     /** 年级三步：学段 → 年级 → 科目（语文 / 数学 / 英语，可多选）。 */
     private void openStagePanel() {
         BankStats st = stats();
@@ -1751,8 +1719,6 @@ public class MainActivity extends Activity {
 
     private void doDisableGate() {
         App.uiUnlocked = false;
-        // 桌面上先把入口还回来：服务那边的 ACTION_DISABLE 也会恢复，这里只是不让它慢半拍
-        LauncherIcon.setHidden(this, false);
         startService(new Intent(this, GateService.class).setAction(GateService.ACTION_DISABLE));
         toast("软件已停止，不再锁屏");
         refresh();
@@ -1940,7 +1906,6 @@ public class MainActivity extends Activity {
         promptPinConfirm("结束本次会话", "输入 6 位家长口令才能结束计时", () -> {
             startService(new Intent(this, GateService.class).setAction(GateService.ACTION_EXIT));
             prefs.resetSession();
-            LauncherIcon.setHidden(this, false);
             refresh();
             toast("会话已结束");
         });
@@ -2330,12 +2295,6 @@ public class MainActivity extends Activity {
         // 只存哈希：应用里看不到已生成的码，想再看只能重新生成（旧码立即作废）
         valueRecovery.setText(!prefs.hasRecoveryCode() ? "未生成"
                 : (prefs.recoverySaved() ? "已保存" : "待拍照"));
-        if (valueHideIcon != null) {
-            valueHideIcon.setText(prefs.hideIcon() ? "开启" : "关闭");
-            // 守护中被隐藏时给家长一句提醒，免得找不到入口以为是应用没了
-            valueHideIcon.setTextColor(prefs.hideIcon() && LauncherIcon.hidden(this)
-                    ? Ui.BAD : Ui.ACCENT);
-        }
         valueVersion.setText(versionLabel());
         // 有新版＝黄字（能点），没有＝灰字（点了只会提示已是最新）
         valueVersion.setTextColor(hasNewVersion() ? Ui.ACCENT : Ui.DIM);
@@ -2745,7 +2704,6 @@ public class MainActivity extends Activity {
                 if (prefs.phase() != Prefs.IDLE) {
                     startService(new Intent(this, GateService.class).setAction(GateService.ACTION_EXIT));
                     prefs.resetSession();
-                    LauncherIcon.setHidden(this, false);
                 }
                 App.uiUnlocked = true;
                 hidePinOverlay();

@@ -38,6 +38,11 @@ public final class Prefs {
         sp = c.getApplicationContext().getSharedPreferences(F, Context.MODE_PRIVATE);
     }
 
+    /** 1.8.1：清掉已移除功能（隐藏图标）留下的偏好键，避免旧值一直留在设备上。 */
+    public void dropRemovedPrefs() {
+        if (sp.contains("hideIcon")) sp.edit().remove("hideIcon").commit();
+    }
+
     // ---------- 设置 ----------
     /**
      * 软件总开关。老数据（1.6.0 之前没有这个键）只在「正在计时/锁定/休息/看电视时间外」时
@@ -141,13 +146,6 @@ public final class Prefs {
     /** 出题时暂停正在播放的节目，默认开。 */
     public boolean pauseOnQuiz() { return sp.getBoolean("pauseOnQuiz", true); }
     public void setPauseOnQuiz(boolean v) { sp.edit().putBoolean("pauseOnQuiz", v).commit(); }
-
-    /**
-     * 1.7.1「隐藏图标」：默认关。它只是「允许隐藏」的开关，真正隐藏的时机由守护状态决定，
-     * 见 {@link LauncherIcon#sync(Context)}。老数据没有这个键，覆盖升级后保持桌面图标可见。
-     */
-    public boolean hideIcon() { return sp.getBoolean("hideIcon", false); }
-    public void setHideIcon(boolean v) { sp.edit().putBoolean("hideIcon", v).commit(); }
 
     public int minuteOfDay() {
         java.util.Calendar c = java.util.Calendar.getInstance();

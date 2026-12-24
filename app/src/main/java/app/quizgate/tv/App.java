@@ -98,8 +98,9 @@ public class App extends Application {
             }
         });
 
-        // 1.7.1：组件启停状态存在系统包管理器里，重启/覆盖升级/强停后可能与偏好不一致。
-        // 进程一起就对齐一次；这里不拉起任何东西，只是把桌面图标切到该有的状态。
-        LauncherIcon.sync(ctx);
+        // 1.8.1：清掉 1.7.1–1.8.0「隐藏图标」可能在包管理器里留下的 LauncherEntry 禁用状态，
+        // 并移除旧偏好键。Android 会持久化组件启停，光删代码不会让旧机器上的图标回来。
+        LauncherEntryRestore.restore(ctx);
+        new Prefs(ctx).dropRemovedPrefs();
     }
 }
